@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import faulthandler
 import hashlib
 import io
 import json
@@ -85,6 +86,7 @@ CREATE VIRTUAL TABLE chunk_vectors USING vec0(
 
 VECTOR_BATCH = 128  # chunks per encode call; keeps peak memory flat
 PROGRESS_SECONDS = 30.0  # one progress line per interval so a long embed is observable
+SLOW_FILE_SECONDS = 5.0  # print a completion line for a file that takes this long
 
 
 @dataclass(frozen=True)
@@ -490,6 +492,10 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
         for path in files:
             kind = SUFFIXES.get(path.suffix.lower())
             doc_path = f"documents/{domain}/{path.relative_to(root).as_posix()}"
+            file_started = time.perf_counter()
+            print(f"{domain}: file {done_files + 1}/{len(files)} "
+                  f"({path.stat().st_size / 1e6:.1f} MB) {path.name[:100]}",
+                  flush=True)
             rows = []
             for chunk in chunks(list(_units(path)), tokenizer):
                 size = n_tokens(document_text(chunk.heading_path, chunk.text),
@@ -513,6 +519,10 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
             if embedder is not None and len(pending) >= VECTOR_BATCH:
                 _write_vectors(con, embedder, pending)
                 pending.clear()
+            took = time.perf_counter() - file_started
+            if took >= SLOW_FILE_SECONDS:
+                print(f"{domain}: done {path.name[:80]} in {took:.1f}s",
+                      flush=True)
             done_files += 1
             done_bytes += path.stat().st_size
             now = time.perf_counter()
@@ -538,6 +548,12 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
 
 
 def main(argv: list[str] | None = None) -> None:
+    # A hung build used to show nothing: the last progress line was the file
+    # before the stall. Dump every thread's Python stack if a call runs long,
+    # so the log points at the exact loop/tokenizer/embedder call.
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(900, repeat=True)
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--domain", action="append", metavar="NAME",
                     help="exact domain directory name; repeatable; default: all")
