@@ -444,6 +444,17 @@ def _log_progress(domain: str, done_files: int, n_files: int,
           f"ETA {eta / 60:.1f} min{current}", flush=True)
 
 
+def _has_committed_chunks(path: Path) -> bool:
+    try:
+        con = sqlite3.connect(path)
+        try:
+            return con.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is not None
+        finally:
+            con.close()
+    except sqlite3.DatabaseError:
+        return False
+
+
 def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
                  index_dir: Path = INDEX_DIR,
                  embedder: Embedder | None = None,
@@ -469,15 +480,32 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
     db_path = Path(index_dir) / f"{_slug(domain)}.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = db_path.with_name(db_path.name + ".tmp")
-    tmp_path.unlink(missing_ok=True)  # a killed build must not look like a good db
 
     files = sorted(p for p in root.rglob("*")
                    if p.is_file() and p.suffix.lower() in SUFFIXES)
-    total_bytes = sum(path.stat().st_size for path in files)
+    file_bytes = {f"documents/{domain}/{p.relative_to(root).as_posix()}":
+                  p.stat().st_size for p in files}
+    total_bytes = sum(file_bytes.values())
+
+    # A crash leaves the tmp database with every committed file. Resume only
+    # when its build key matches; otherwise it is a different corpus or
+    # chunker and must start over.
+    resume = False
+    if tmp_path.exists():
+        try:
+            probe = sqlite3.connect(tmp_path)
+            try:
+                meta = dict(probe.execute("SELECT key, value FROM meta").fetchall())
+            finally:
+                probe.close()
+            resume = meta.get("build_key") == key
+        except sqlite3.DatabaseError:
+            resume = False
+        if not resume:
+            tmp_path.unlink(missing_ok=True)
 
     counts = {"md": 0, "xlsx": 0, "csv": 0}
     total = 0
-    next_id = 1
     done_files = 0
     done_bytes = 0
     last_report = time.perf_counter()
@@ -488,19 +516,42 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
           flush=True)
     con = sqlite3.connect(tmp_path)
     try:
-        con.executescript(SCHEMA)
-        con.executemany(
-            "INSERT INTO meta (key, value) VALUES (?, ?)",
-            [("build_key", key), ("chunker_version", str(CHUNKER_VERSION)),
-             ("tokenizer", tokenizer.id), ("embedder", _embedder_id(embedder)),
-             ("max_tok", str(MAX_TOK)), ("overlap_tok", str(OVERLAP_TOK)),
-             ("embed_max_tokens", str(EMBED_MAX_TOKENS)), ("dims", str(DIMS))])
+        if not resume:
+            con.executescript(SCHEMA)
+            con.executemany(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                [("build_key", key), ("chunker_version", str(CHUNKER_VERSION)),
+                 ("tokenizer", tokenizer.id),
+                 ("embedder", _embedder_id(embedder)),
+                 ("max_tok", str(MAX_TOK)), ("overlap_tok", str(OVERLAP_TOK)),
+                 ("embed_max_tokens", str(EMBED_MAX_TOKENS)),
+                 ("dims", str(DIMS))])
         if embedder is not None:
             load_vec(con)
-            con.executescript(VECTOR_SCHEMA)
+            tables = {row[0] for row in
+                      con.execute("SELECT name FROM sqlite_master")}
+            if "chunk_vectors" not in tables:
+                con.executescript(VECTOR_SCHEMA)
+
+        existing = {row[0] for row in
+                    con.execute("SELECT DISTINCT doc_path FROM chunks")}
+        done_files = len(existing)
+        done_bytes = sum(file_bytes.get(doc, 0) for doc in existing)
+        total = con.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        next_id = (con.execute(
+            "SELECT COALESCE(MAX(chunk_id), 0) FROM chunks").fetchone()[0] or 0) + 1
+        for doc in existing:
+            kind = SUFFIXES.get(Path(doc).suffix.lower())
+            if kind in counts:
+                counts[kind] += 1
+        if resume:
+            print(f"{domain}: resuming {done_files} committed files", flush=True)
+
         for path in files:
             kind = SUFFIXES.get(path.suffix.lower())
             doc_path = f"documents/{domain}/{path.relative_to(root).as_posix()}"
+            if doc_path in existing:
+                continue
             file_started = time.perf_counter()
             print(f"{domain}: file {done_files + 1}/{len(files)} "
                   f"({path.stat().st_size / 1e6:.1f} MB) {path.name[:100]}",
@@ -518,16 +569,22 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
                              cjk_split(chunk.text)))
                 if embedder is not None:
                     pending.append((next_id, chunk.heading_path, chunk.text))
+                    if len(pending) >= VECTOR_BATCH:
+                        _write_vectors(con, embedder, pending)
+                        pending.clear()
                 next_id += 1
             con.executemany(
                 "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
                 " line_end, heading_path, text, cjk)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-            counts[kind] += 1
-            total += len(rows)
-            if embedder is not None and len(pending) >= VECTOR_BATCH:
+            if embedder is not None and pending:
                 _write_vectors(con, embedder, pending)
                 pending.clear()
+            # Commit per file: a crash keeps every file that reached this point,
+            # and resume skips it. The chunks and their vectors move together.
+            con.commit()
+            counts[kind] += 1
+            total += len(rows)
             took = time.perf_counter() - file_started
             if took >= SLOW_FILE_SECONDS:
                 print(f"{domain}: done {path.name[:80]} in {took:.1f}s",
@@ -545,7 +602,11 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
         con.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
         con.commit()
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        con.close()
+        # Keep committed files so the next run resumes. Drop a tmp that never
+        # committed a file, so a poisoned first batch leaves no database.
+        if not _has_committed_chunks(tmp_path):
+            tmp_path.unlink(missing_ok=True)
         raise
     finally:
         con.close()
@@ -557,11 +618,9 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
 
 
 def main(argv: list[str] | None = None) -> None:
-    # A hung build used to show nothing: the last progress line was the file
-    # before the stall. Dump every thread's Python stack if a call runs long,
-    # so the log points at the exact loop/tokenizer/embedder call.
+    # Print a Python traceback on SIGSEGV/SIGABRT instead of exiting silently.
+    # Do not dump periodically: a repeated dump can interrupt a long CUDA call.
     faulthandler.enable()
-    faulthandler.dump_traceback_later(900, repeat=True)
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--domain", action="append", metavar="NAME",

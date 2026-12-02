@@ -4,6 +4,7 @@
 """
 import os
 import re
+import shutil
 import sqlite3
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
@@ -295,6 +296,51 @@ def test_embedded_domain_tables_and_knn(tmp_path):
         ) == plain
     finally:
         con.close()
+
+
+def test_build_resumes_from_a_committed_tmp(tmp_path):
+    pytest.importorskip("sqlite_vec")
+    tokenizer = WordTokenizer()
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    (root / "a.md").write_text("# Alpha\n\nalpha alpha\n", encoding="utf-8")
+    (root / "b.md").write_text("# Zebra\n\nzebra zebra\n", encoding="utf-8")
+    index = tmp_path / "index"
+
+    _, total, db, key = build.build_domain(
+        "Test Domain", docs, index, FakeEmbedder(), tokenizer=tokenizer)
+    assert total == 2
+
+    # Simulate a crash after a.md: the tmp has a committed file and b.md is
+    # missing. The next run must skip a.md and finish b.md.
+    tmp = index / "test-domain.sqlite.tmp"
+    shutil.copy2(db, tmp)
+    con = sqlite3.connect(tmp)
+    build.load_vec(con)
+    ids = [row[0] for row in con.execute(
+        "SELECT chunk_id FROM chunks WHERE doc_path LIKE ?", ("%/b.md",))]
+    for chunk_id in ids:
+        con.execute("DELETE FROM chunk_vectors WHERE chunk_id = ?", (chunk_id,))
+    con.execute("DELETE FROM chunks WHERE doc_path LIKE ?", ("%/b.md",))
+    con.commit()
+    con.close()
+
+    _, total, db, resumed_key = build.build_domain(
+        "Test Domain", docs, index, FakeEmbedder(), tokenizer=tokenizer)
+    assert resumed_key == key and total == 2
+
+    con = sqlite3.connect(db)
+    try:
+        docs_in_db = {row[0] for row in
+                      con.execute("SELECT DISTINCT doc_path FROM chunks")}
+        build.load_vec(con)
+        chunks = con.execute("SELECT count(*) FROM chunks").fetchone()[0]
+        vectors = con.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]
+    finally:
+        con.close()
+    assert len(docs_in_db) == 2
+    assert vectors == chunks
 
 
 def test_nan_embedding_aborts_build_and_leaves_no_database(tmp_path):
