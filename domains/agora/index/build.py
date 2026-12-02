@@ -262,7 +262,16 @@ def _fit(unit: Unit, tokenizer: ChunkTokenizer) -> Iterator[Unit]:
         # stripped leading space may split differently), so trim until it fits.
         while n_tokens(piece.text, tokenizer) > MAX_TOK:
             sub = tokenizer.spans(piece.text)
-            piece = _slice(piece, 0, sub[MAX_TOK - 1][1])
+            cut = sub[MAX_TOK - 1][1]
+            if cut >= len(piece.text):
+                # A rare character can fall back to several byte tokens that
+                # share its whole span, all at the end. Taking the token end
+                # then makes no progress and the loop never ends (issue #28):
+                # cut at its start, or at least one code point, to advance.
+                cut = sub[MAX_TOK - 1][0]
+            if cut >= len(piece.text):
+                cut = len(piece.text) - 1
+            piece = _slice(piece, 0, cut)
         yield piece
         if end == len(spans):
             break

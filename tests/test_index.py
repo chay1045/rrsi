@@ -37,6 +37,25 @@ TOKENIZER = (Path(os.environ.get("AGORA_EMBEDDER") or
                   Path.home() / "Models" / "embeddinggemma2") / "tokenizer.json")
 
 
+class ByteFallbackTokenizer:
+    """One token per character, except the last three share the final span.
+
+    A rare CJK character has no vocabulary entry, so the real tokenizer emits
+    several byte-fallback tokens with the same offsets. When the window ends
+    on that character, every trim used the shared end offset and made no
+    progress: the old ``_fit`` loop never terminated.
+    """
+
+    id = "byte-fallback-test"
+
+    @staticmethod
+    def spans(text):
+        spans = [(i, i + 1) for i in range(len(text))]
+        if len(spans) >= 3:
+            spans[-3:] = [(len(text) - 1, len(text))] * 3
+        return spans
+
+
 class FakeEmbedder:
     """Deterministic 768d vectors: dim 0 means 'zebra', dim 1 means 'alpha'."""
 
@@ -115,6 +134,14 @@ def test_build_domain_chunks_and_fts(tmp_path):
     assert len(cjk) == 1 and "动力电池储能" in cjk[0][0]
     assert all(any(ch.isalnum() for ch in r[4]) for r in rows)
     assert not any(r[4].strip() in {"---", "114"} for r in rows)
+
+
+def test_fit_terminates_when_trailing_tokens_share_an_offset():
+    tokenizer = ByteFallbackTokenizer()
+    pieces = list(build._fit(build.Unit("Doc", 1, 1, "x" * 1000), tokenizer))
+
+    assert pieces
+    assert all(build.n_tokens(p.text, tokenizer) <= build.MAX_TOK for p in pieces)
 
 
 def test_build_key_is_reproducible_and_tracks_the_corpus(tmp_path):
