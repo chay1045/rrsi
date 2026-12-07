@@ -7,8 +7,8 @@ the gate without moving the agent.
 
 The BM25 side needs no model. The dense side embeds the query with
 EmbeddingGemma 2 (lazy import) and reads the 768d ``chunk_vectors`` table.
-``k`` is a parameter because the tool picks its own depth; Gate 2 uses 10 by
-default and can match the tool's depth with ``--k``.
+``k`` is a parameter because the tool picks its own depth; Gate 2 makes one
+pass at 10 and reports the tool's default 5 first (issue #33).
 
 An optional cross-encoder reranker takes the RRF top-50 down to ``k``. The
 reranker is a separate GPU service (``rerank.py``), so this module stays
@@ -162,19 +162,31 @@ def dense_chunks(con: sqlite3.Connection, vector: Sequence[float],
 
 
 def reciprocal_rank_fusion(rankings: Sequence[Sequence[Hit]], k: int = K,
-                            rrf_k: int = RRF_K) -> list[Hit]:
+                            rrf_k: int = RRF_K,
+                            weights: Sequence[float] | None = None) -> list[Hit]:
     """Fuse ranked chunk lists with reciprocal rank fusion.
 
-    score(d) = sum over lists of 1 / (rrf_k + rank), 1-based. Ties break by the
-    best rank in any list, then by chunk id so the result is deterministic.
+    score(d) = sum over lists of weight / (rrf_k + rank), 1-based. Ties break by
+    the best rank in any list, then by chunk id so the result is deterministic.
+    ``weights`` is in ``rankings`` order (BM25 first, dense second in
+    ``hybrid_ranked``); ``None`` weights every list equally.
     """
+    if weights is None:
+        weights = [1.0] * len(rankings)
+    if len(weights) != len(rankings):
+        raise ValueError(
+            f"got {len(weights)} weights for {len(rankings)} rankings")
+    if any(not 0.0 <= weight < float("inf") for weight in weights):
+        raise ValueError(f"weights must be finite and non-negative, got {weights}")
+    if rankings and not sum(weights) > 0:
+        raise ValueError("weights must not all be zero")
     scores: dict[int, float] = {}
     best: dict[int, int] = {}
     hits: dict[int, Hit] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights):
         for rank, hit in enumerate(ranking, 1):
             chunk_id = hit[0]
-            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (rrf_k + rank)
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + weight / (rrf_k + rank)
             best[chunk_id] = min(best.get(chunk_id, rank), rank)
             hits.setdefault(chunk_id, hit)
     order = sorted(scores, key=lambda chunk_id: (-scores[chunk_id],
@@ -225,7 +237,8 @@ def hybrid_ranked(con: sqlite3.Connection, query: str,
                   reranker: rerank.Reranker | None = None,
                   per_document: int | None = PER_DOCUMENT,
                   min_score: float | None = MIN_RERANK_SCORE,
-                  fallback_on_error: bool = False) -> list[Ranked]:
+                  fallback_on_error: bool = False, *,
+                  weights: Sequence[float] | None = None) -> list[Ranked]:
     """BM25 top-``depth`` + dense top-``depth`` -> RRF -> ranked top-``k``.
 
     The RRF top-``RERANK_DEPTH`` is the candidate pool. With a ``reranker``,
@@ -240,7 +253,7 @@ def hybrid_ranked(con: sqlite3.Connection, query: str,
     """
     fused = reciprocal_rank_fusion(
         [bm25_chunks(con, query, depth), dense_chunks(con, vector, depth)],
-        RERANK_DEPTH)
+        RERANK_DEPTH, weights=weights)
     if not fused:
         return []
     if reranker is None:
@@ -264,10 +277,12 @@ def hybrid_chunks(con: sqlite3.Connection, query: str, vector: Sequence[float],
                   k: int = K, depth: int = DEPTH,
                   reranker: rerank.Reranker | None = None,
                   per_document: int | None = PER_DOCUMENT,
-                  min_score: float | None = MIN_RERANK_SCORE) -> list[Hit]:
+                  min_score: float | None = MIN_RERANK_SCORE, *,
+                  weights: Sequence[float] | None = None) -> list[Hit]:
     """Hit-only form of ``hybrid_ranked`` for callers that do not need scores."""
     return [hit for hit, _ in hybrid_ranked(
-        con, query, vector, k, depth, reranker, per_document, min_score)]
+        con, query, vector, k, depth, reranker, per_document, min_score,
+        weights=weights)]
 
 
 def default_reranker() -> rerank.VllmReranker:

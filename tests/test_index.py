@@ -298,6 +298,29 @@ def test_embedded_domain_tables_and_knn(tmp_path):
         con.close()
 
 
+def test_rrf_weights_lean_the_fusion_toward_one_ranker():
+    bm25 = [(2, "b.md", 1, 2), (1, "a.md", 1, 2)]
+    dense = [(1, "a.md", 1, 2), (2, "b.md", 1, 2)]
+
+    def order(weights):
+        return [hit[0] for hit in search.reciprocal_rank_fusion(
+            [bm25, dense], k=2, weights=weights)]
+
+    assert order(None) == order((1.0, 1.0)) == [1, 2]
+    assert order((2.0, 1.0)) == [2, 1]
+    assert order((1.0, 2.0)) == [1, 2]
+
+
+def test_rrf_weights_reject_bad_shapes():
+    ranking = [(1, "a.md", 1, 2)]
+    for weights in ((1.0,), (-1.0, 1.0), (1.0, float("inf")),
+                    (1.0, float("nan")), (0.0, 0.0)):
+        with pytest.raises(ValueError):
+            search.reciprocal_rank_fusion(
+                [ranking, ranking], k=1, weights=weights)
+    assert search.reciprocal_rank_fusion([], k=1) == []
+
+
 def test_build_resumes_from_a_committed_tmp(tmp_path):
     pytest.importorskip("sqlite_vec")
     tokenizer = WordTokenizer()
