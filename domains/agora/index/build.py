@@ -27,7 +27,7 @@ import resource
 import sqlite3
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +49,8 @@ INDEX_DIR = (
 MIN_TOK, MAX_TOK, OVERLAP_TOK = 512, 800, 80
 STRAY_TOK = 32  # footer/page-number leftovers, folded into a neighbour chunk
 BREADCRUMB_CHARS = 200  # embedding title cap; long filenames would starve the text
-CHUNKER_VERSION = 3  # v1 4-chars estimate; v2 real tokens; v3 capped breadcrumb
+CHUNKER_VERSION = 4  # v4 table address columns, header labels, one sheet per chunk
+LABEL_CHARS = 60  # longest header label in a rendered row
 SUFFIXES = {".md": "md", ".xlsx": "xlsx", ".csv": "csv"}
 HEADING = re.compile(r"^(#{1,6})\s+(\S.*?)\s*$")
 CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
@@ -70,7 +71,10 @@ CREATE TABLE chunks (
     line_end INTEGER NOT NULL,
     heading_path TEXT NOT NULL,
     text TEXT NOT NULL,  -- original text; what retrieval returns
-    cjk TEXT NOT NULL  -- cjk_split(text): searchable copy for CJK phrase queries
+    cjk TEXT NOT NULL,  -- cjk_split(text): searchable copy for CJK phrase queries
+    sheet TEXT,  -- xlsx worksheet of the chunk; NULL for md and csv
+    row INTEGER,  -- first row of the chunk: worksheet row (xlsx), record (csv); NULL for md
+    row_end INTEGER  -- last row of the chunk, same coordinate as row; NULL for md
 );
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
     text, cjk, content='chunks', content_rowid='chunk_id', tokenize='porter unicode61');
@@ -97,6 +101,8 @@ class Unit:
     line_start: int
     line_end: int
     text: str
+    sheet: str | None = None  # xlsx worksheet; None for md and csv
+    row: int | None = None  # worksheet row (xlsx) or csv record; None for md
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,9 @@ class Chunk:
     line_start: int
     line_end: int
     text: str
+    sheet: str | None = None
+    row: int | None = None
+    row_end: int | None = None
 
 
 def n_tokens(text: str, tokenizer: ChunkTokenizer) -> int:
@@ -173,25 +182,9 @@ def _md_units(text: str, title: str) -> Iterator[Unit]:
         yield unit
 
 
-def _row(heading_path: str, line: int, cells: list[tuple[str, object]]) -> Unit | None:
-    values = [(col, str(value).strip()) for col, value in cells
-              if value is not None and str(value).strip()]
-    if not values:
-        return None
-    return Unit(breadcrumb(heading_path), line, line,
-                " | ".join(f"{col}: {v}" for col, v in values))
-
-
-def _csv_units(path: Path) -> Iterator[Unit]:
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        for lineno, row in enumerate(csv.reader(f), 1):
-            unit = _row(path.stem, lineno,
-                        [(get_column_letter(i), v) for i, v in enumerate(row, 1)])
-            if unit:
-                yield unit
-
-
-def _load_workbook(path: Path) -> openpyxl.Workbook:
+def load_workbook(path: Path) -> openpyxl.Workbook:
+    """Read-only, data-only workbook. Drops xl/styles.xml when openpyxl
+    cannot parse it (the OECD export)."""
     try:
         return openpyxl.load_workbook(path, read_only=True, data_only=True)
     except Exception:
@@ -206,16 +199,166 @@ def _load_workbook(path: Path) -> openpyxl.Workbook:
         return openpyxl.load_workbook(buf, read_only=True, data_only=True)
 
 
+def cell_text(value: object) -> str:
+    """One line of text: whitespace collapsed, NUL removed. "" for a blank cell."""
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value).replace("\x00", "")).strip()
+
+
+def _number(value: object) -> float | None:
+    """An int or a float (not a bool) as a number, or text that float() accepts
+    after the removal of ',' and NBSP."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = cell_text(value)
+    if not text:
+        return None
+    try:
+        return float(text.replace(",", "").replace("\u00a0", ""))
+    except ValueError:
+        return None
+
+
+def is_label_cell(value: object) -> bool:
+    """A year (a number from 1800 to 2200), or text with a letter or a digit
+    that is not a number. '-', '…' and a blank cell are not label cells."""
+    number = _number(value)
+    if number is not None:
+        return 1800 <= number <= 2200
+    return any(char.isalnum() for char in cell_text(value))
+
+
+def is_header_line(cells: Sequence[object]) -> bool:
+    """True when at least two cells are non-blank and each is a label cell."""
+    values = [cell for cell in cells if cell_text(cell)]
+    return len(values) >= 2 and all(is_label_cell(cell) for cell in values)
+
+
+def is_value_row(cells: Sequence[object]) -> bool:
+    """True when at least two cells are numbers and one of them is not a year."""
+    numbers = [number for number in map(_number, cells) if number is not None]
+    return len(numbers) >= 2 and any(not 1800 <= number <= 2200 for number in numbers)
+
+
+def header_labels(lines: Sequence[Sequence[object]]) -> list[str]:
+    """Labels of one to three header lines, top line first.
+
+    A column without a label cell keeps its column letter. A label longer than
+    LABEL_CHARS is cut with a leading ellipsis."""
+    width = max((len(line) for line in lines), default=0)
+    labels = []
+    for index in range(width):
+        parts = [cell_text(line[index]) for line in lines
+                 if index < len(line) and is_label_cell(line[index])]
+        label = " ".join(parts) if parts else get_column_letter(index + 1)
+        labels.append(label if len(label) <= LABEL_CHARS
+                      else "…" + label[-(LABEL_CHARS - 1):])
+    return labels
+
+
+def row_text(labels: Sequence[str], cells: Sequence[object]) -> str:
+    """'Country: France | 2019: 1.2'. Blank cells are dropped."""
+    parts = []
+    for index, cell in enumerate(cells):
+        text = cell_text(cell)
+        if not text:
+            continue
+        label = labels[index] if index < len(labels) else get_column_letter(index + 1)
+        parts.append(f"{label}: {text}")
+    return " | ".join(parts)
+
+
+def _header_lines_above(recent: Sequence[Sequence[object]]) -> list[Sequence[object]]:
+    """Header lines of the up to four non-blank rows above a data row, top first."""
+    lines: list[Sequence[object]] = []
+    for cells in reversed(recent):
+        if is_value_row(cells):
+            break
+        if is_header_line(cells):
+            lines.insert(0, cells)
+            if len(lines) == 3:
+                break
+    return lines
+
+
+def _labels_align(lines: Sequence[Sequence[object]], data: Sequence[object]) -> bool:
+    """True when a label cell is above a number of the data row."""
+    for line in lines:
+        for index, cell in enumerate(line):
+            if index < len(data) and is_label_cell(cell) and _number(data[index]) is not None:
+                return True
+    return False
+
+
+def _rendered(rows: Iterator[Sequence[object]]) -> Iterator[tuple[int, str]]:
+    """(row number, text) for each non-blank row, binding the current header labels."""
+    labels: list[str] = []
+    recent: list[Sequence[object]] = []
+    for number, cells in enumerate(rows, 1):
+        cells = tuple(cells)
+        if is_value_row(cells):
+            lines = _header_lines_above(recent)
+            if lines and _labels_align(lines, cells):
+                labels = header_labels(lines)
+        text = row_text(labels, cells)
+        if text:
+            yield number, text
+            recent = [*recent, cells][-4:]
+
+
+def table_rows(path: Path, sheet: str | None = None
+               ) -> Iterator[tuple[str | None, int, str]]:
+    """(sheet, row, text) for each non-blank row, in file order.
+
+    xlsx: all sheets in workbook order, or ``sheet`` only. ``row`` is the
+    1-based worksheet row. An unknown sheet raises ValueError.
+    csv: ``sheet`` is None. ``row`` is the csv.reader record number, so a
+    quoted multiline cell stays on one record.
+
+    Header rule: the labels start as column letters. For each data row (two or
+    more numbers, one of them not a year), the up to four non-blank rows above
+    it are examined, and the search stops at the next data row. The header
+    lines (at most three) become the labels when one label cell is above a
+    number of the data row. Titles, units, section labels and row numbers do
+    not stop the search. The labels change again at each later data row with
+    header lines above it (stacked tables).
+
+    Limits: a table with fewer than two numbers in each data row keeps the
+    column letters; a header line more than four non-blank rows above its
+    first data row is not found; a label is cut at LABEL_CHARS characters; a
+    multi-cell title row directly above data can be adopted as a header (the
+    corpus has one-cell titles).
+    """
+    path = Path(path)
+    if path.suffix.lower() == ".xlsx":
+        wb = load_workbook(path)
+        names = list(wb.sheetnames)
+        if sheet is not None and sheet not in names:
+            raise ValueError(
+                f"{path}: no sheet {sheet!r}; choose from: {', '.join(names)}")
+        for name in (names if sheet is None else [sheet]):
+            for number, text in _rendered(wb[name].iter_rows(values_only=True)):
+                yield name, number, text
+        return
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        for number, text in _rendered(csv.reader(handle)):
+            yield None, number, text
+
+
+def _csv_units(path: Path) -> Iterator[Unit]:
+    for _, record, text in table_rows(path):
+        yield Unit(breadcrumb(path.stem), record, record, text, None, record)
+
+
 def _xlsx_units(path: Path) -> Iterator[Unit]:
-    wb = _load_workbook(path)
-    lineno = 0  # numbered across sheets so a chunk spanning two keeps a sane range
-    for sheet in wb.sheetnames:
-        for row in wb[sheet].iter_rows(values_only=True):
-            lineno += 1
-            unit = _row(f"{path.stem} > {sheet}", lineno,
-                        [(get_column_letter(i), v) for i, v in enumerate(row, 1)])
-            if unit:
-                yield unit
+    # One counter over the non-blank rows of all sheets keeps a chunk range
+    # sane when a sheet is small; `row` is the worksheet row.
+    for lineno, (sheet, row, text) in enumerate(table_rows(path), 1):
+        yield Unit(breadcrumb(f"{path.stem} > {sheet}"), lineno, lineno, text,
+                   sheet, row)
 
 
 def _units(path: Path) -> Iterator[Unit]:
@@ -244,7 +387,7 @@ def _slice(unit: Unit, start: int, end: int,
         newlines = _newlines(unit.text)
     first = min(unit.line_end, unit.line_start + bisect.bisect_right(newlines, start))
     last = min(unit.line_end, first + piece.count("\n"))
-    return Unit(unit.heading_path, first, last, piece.strip())
+    return Unit(unit.heading_path, first, last, piece.strip(), unit.sheet, unit.row)
 
 
 def _fit(unit: Unit, tokenizer: ChunkTokenizer) -> Iterator[Unit]:
@@ -309,7 +452,8 @@ def chunks(units: list[Unit], tokenizer: ChunkTokenizer) -> list[Chunk]:
 
     Every flush starts the next chunk with the previous chunk's trailing
     OVERLAP_TOK tokens. ``overlap_n`` marks those units so the heading rule and
-    MIN_TOK measure only the chunk's own new content.
+    MIN_TOK measure only the chunk's own new content. A chunk never crosses a
+    sheet: the flush at a sheet change drops the overlap tail.
     """
     groups: list[list[Unit]] = []
     group: list[Unit] = []
@@ -323,11 +467,13 @@ def chunks(units: list[Unit], tokenizer: ChunkTokenizer) -> list[Chunk]:
         own = group[overlap_n:]
         heading_break = (_size(own, tokenizer) >= MIN_TOK
                          and unit.heading_path != own[-1].heading_path)
-        if not heading_break and _size(group + [unit], tokenizer) <= MAX_TOK:
+        sheet_break = unit.sheet is not None and unit.sheet != own[-1].sheet
+        if (not heading_break and not sheet_break
+                and _size(group + [unit], tokenizer) <= MAX_TOK):
             group.append(unit)
             continue
         groups.append(group)
-        tail = _tail(group, tokenizer)
+        tail = [] if sheet_break else _tail(group, tokenizer)
         while tail and _size(tail + [unit], tokenizer) > MAX_TOK:
             tail.pop(0)
         group, overlap_n = tail + [unit], len(tail)
@@ -336,21 +482,25 @@ def chunks(units: list[Unit], tokenizer: ChunkTokenizer) -> list[Chunk]:
 
     return [
         Chunk(max(g, key=lambda u: n_tokens(u.text, tokenizer)).heading_path,
-              g[0].line_start, g[-1].line_end, "\n\n".join(u.text for u in g))
+              g[0].line_start, g[-1].line_end, "\n\n".join(u.text for u in g),
+              g[0].sheet, g[0].row, g[-1].row)
         for g in _fold_strays(groups, tokenizer)
     ]
 
 
 def _fold_strays(groups: list[list[Unit]], tokenizer: ChunkTokenizer
                  ) -> list[list[Unit]]:
-    """Fold footer-sized chunks into a neighbour so page numbers get no chunk of their own."""
+    """Fold footer-sized chunks into a neighbour of the same sheet."""
     out: list[list[Unit]] = []
     for i, group in enumerate(groups):
         if _size(group, tokenizer) < STRAY_TOK:
-            if i + 1 < len(groups) and _size(group + groups[i + 1], tokenizer) <= MAX_TOK:
+            sheet = group[0].sheet
+            if (i + 1 < len(groups) and groups[i + 1][0].sheet == sheet
+                    and _size(group + groups[i + 1], tokenizer) <= MAX_TOK):
                 groups[i + 1] = group + groups[i + 1]
                 continue
-            if out and _size(out[-1] + group, tokenizer) <= MAX_TOK:
+            if (out and out[-1][0].sheet == sheet
+                    and _size(out[-1] + group, tokenizer) <= MAX_TOK):
                 out[-1].extend(group)
                 continue
         out.append(group)
@@ -566,7 +716,8 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
                         f"embedder window is {EMBED_MAX_TOKENS}")
                 rows.append((next_id, domain, doc_path, chunk.line_start,
                              chunk.line_end, chunk.heading_path, chunk.text,
-                             cjk_split(chunk.text)))
+                             cjk_split(chunk.text), chunk.sheet, chunk.row,
+                             chunk.row_end))
                 if embedder is not None:
                     pending.append((next_id, chunk.heading_path, chunk.text))
                     if len(pending) >= VECTOR_BATCH:
@@ -575,8 +726,8 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
                 next_id += 1
             con.executemany(
                 "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
-                " line_end, heading_path, text, cjk)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                " line_end, heading_path, text, cjk, sheet, row, row_end)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             if embedder is not None and pending:
                 _write_vectors(con, embedder, pending)
                 pending.clear()
