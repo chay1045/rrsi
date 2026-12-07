@@ -43,7 +43,8 @@ The only evolvable directory is `domains/agora/harness/`. It contains:
 - `graph.py` — the LangGraph loop, routing and stop conditions;
 - `prompts.py` — the system prompt;
 - `context.py` — prompt packing and compaction;
-- `tools.py` — `search_docs`, `read_file`, `grep`, `python` and `answer`;
+- `tools.py` — `search_docs`, `read_file`, `read_table`, `grep`, `python` and
+  `answer`;
 - `policy.py` — declarative knobs: `K`, `MAX_TURNS`, tool-output caps, the
   token budget, `TEMPERATURE`, `MAX_TOKENS`;
 - new `.py`, `.txt`, `.md` or `.json` modules that the harness imports.
