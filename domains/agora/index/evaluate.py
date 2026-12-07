@@ -1,22 +1,37 @@
 """Gate 2: retrieval quality with zero rollouts -- no GPU, no policy, no judge.
 
     python3 domains/agora/index/evaluate.py --mode bm25 --out ../../docs/retrieval.md
-    python3 domains/agora/index/evaluate.py --mode hybrid --rerank --k 5
+    python3 domains/agora/index/evaluate.py --split evolve --mode hybrid --rerank
 
 Modes: ``bm25``, ``dense`` and ``hybrid``. Repeat ``--mode`` to write one
 ablation report. Dense and hybrid need ``build.py --embed`` and the local
-EmbeddingGemma 2 text tower. ``--k`` matches the tool's depth; the default 10
-keeps the original Gate-2 table comparable.
+EmbeddingGemma 2 text tower.
+
+The gate loads the frozen split (``--split``, default ``evolve``); there is no
+all-task mode. ``--split heldout`` is the Phase 6 check and prints a "not for
+tuning" banner; ``--split smoke`` is a wiring check. Every report scores the
+tool's depth first (``TOOL_K = 5``, the ``search_docs`` default) and the deepest
+depth second (``--k``, default 10). One pass at the deepest depth supplies both
+columns, because the hybrid ranking is prefix-stable.
 
 ``--rerank`` adds a ``hybrid+rerank`` run next to ``hybrid``: the RRF top-50 is
 rescored by the Qwen3-Reranker service (issue #15), and the report states the
-recall delta, a paired-bootstrap confidence interval and the score latency.
+recall delta, a paired-bootstrap confidence interval and the score latency at
+both depths. On the evolve split it also applies the rerank pin rule to the
+file-recall interval at the tool depth.
+
+``--rrf-weights BM25:DENSE`` (repeatable) adds one hybrid pass per preset with
+weighted reciprocal rank fusion. The report keeps only the best preset as an
+ablation row and names the rest in prose. Weighted runs are never reranked, and
+the tool path keeps the default 1:1 weights.
 
 For every task, retrieve the top-``k`` chunks (``--k``, default 10) and score:
 
-    recall_file@k    a retrieved chunk's doc_path is one of the task's reference_files
-    recall_region@k  ... and the chunk's line range overlaps the gold page range
-    MRR@k            mean reciprocal rank of the first gold-file chunk
+    recall_file@d    a retrieved chunk's doc_path is one of the task's reference_files
+    recall_region@d  ... and the chunk's line range overlaps the gold page range
+    MRR@d            mean reciprocal rank of the first gold-file chunk
+
+``d`` is 5 and the requested ``--k``.
 
 Gold pages become line ranges through the ``<!-- pages a-b -->`` markers Agora's
 parser left in the markdown. A reference with no page range (every xlsx/csv, some
@@ -27,11 +42,13 @@ back to the same and the report says so.
 from __future__ import annotations
 
 import argparse
+import math
 import random
 import re
 import sqlite3
 import sys
 import time
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -42,9 +59,14 @@ from search import (DEPTH, K, bm25_chunks, dense_chunks, hybrid_chunks,  # noqa:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import tasks as agora_tasks  # noqa: E402  (path insert must come first)
+import split as agora_split  # noqa: E402
 
 GATE = 0.70
+TOOL_K = 5  # harness/policy.py: K, the search_docs default. Copied, not imported:
+            # frozen index/ code must not depend on the evolvable harness.
+            # tests/test_evaluate.py keeps the two values equal.
 MODES = ("bm25", "dense", "hybrid")
+RRF_PREFIX = "hybrid (RRF "
 PAGE = re.compile(r"<!-- pages (\d+)-(\d+) -->")
 
 WHOLE_DOC = [(1, 1 << 60)]
@@ -104,7 +126,8 @@ def ranks(hits: list[tuple[str, int, int]], refs: list[dict],
 def evaluate(domains: list[str],
              all_tasks: dict[tuple[str, str], agora_tasks.Task],
              mode: str = "bm25", embedder=None,
-             depth: int = DEPTH, reranker=None, k: int = K
+             depth: int = DEPTH, reranker=None, k: int = K,
+             weights: Sequence[float] | None = None
              ) -> dict[str, list[tuple[int | None, int | None]]]:
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; choose from {', '.join(MODES)}")
@@ -133,7 +156,7 @@ def evaluate(domains: list[str],
                     found = dense_chunks(con, vectors[position], k)
                 else:
                     found = hybrid_chunks(con, task.query, vectors[position], k,
-                                          depth, reranker)
+                                          depth, reranker, weights=weights)
                 hits = [(doc_path, line_start, line_end)
                         for _, doc_path, line_start, line_end in found]
                 scored.append(ranks(hits, task.refs, cache))
@@ -144,22 +167,117 @@ def evaluate(domains: list[str],
     return per_domain
 
 
-def _row(label: str, scored: list[tuple[int | None, int | None]]) -> str:
+def tasks_in_split(all_tasks: dict[tuple[str, str], agora_tasks.Task],
+                   split: dict, name: str
+                   ) -> dict[tuple[str, str], agora_tasks.Task]:
+    """The corpus tasks whose ``Task.id`` is in ``split[name]``."""
+    wanted = set(split[name])
+    present = {task.id for task in all_tasks.values()}
+    missing = sorted(wanted - present)
+    if missing:
+        raise ValueError(f"split {name!r} names task(s) not in the corpus: "
+                         f"{', '.join(missing)}")
+    return {key: task for key, task in all_tasks.items() if task.id in wanted}
+
+
+def _depths(k: int) -> list[int]:
+    return [TOOL_K] if k == TOOL_K else [TOOL_K, k]
+
+
+def _rrf_label(weights: Sequence[float]) -> str:
+    return f"{RRF_PREFIX}{weights[0]:g}:{weights[1]:g})"
+
+
+def _rrf_weights(text: str) -> tuple[float, float]:
+    """``BM25:DENSE`` for ``--rrf-weights``; equal weights duplicate ``hybrid``."""
+    parts = text.split(":")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(f"expected BM25:DENSE, got {text!r}")
+    try:
+        weights = (float(parts[0]), float(parts[1]))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"weights must be numbers, got {text!r}") from None
+    if any(not math.isfinite(weight) or weight < 0 for weight in weights):
+        raise argparse.ArgumentTypeError(
+            f"weights must be non-negative and finite, got {text!r}")
+    if not any(weights):
+        raise argparse.ArgumentTypeError("weights must not both be zero")
+    if weights[0] == weights[1]:
+        raise argparse.ArgumentTypeError(
+            "equal weights are the default hybrid row; pass a different preset")
+    return weights
+
+
+def _clip(scored: list[tuple[int | None, int | None]], depth: int
+          ) -> list[tuple[int | None, int | None]]:
+    return [(file_rank if file_rank is not None and file_rank <= depth else None,
+             region_rank if region_rank is not None and region_rank <= depth else None)
+            for file_rank, region_rank in scored]
+
+
+def at_depth(per_domain: dict[str, list[tuple[int | None, int | None]]],
+             depth: int) -> dict[str, list[tuple[int | None, int | None]]]:
+    """A rank above ``depth`` becomes a miss; the stored rank is unchanged."""
+    return {domain: _clip(scored, depth) for domain, scored in per_domain.items()}
+
+
+def _metrics(scored: list[tuple[int | None, int | None]]
+             ) -> tuple[float, float, float]:
     n = len(scored)
     files = sum(1 for file_rank, _ in scored if file_rank is not None) / n
     regions = sum(1 for _, region_rank in scored if region_rank is not None) / n
     mrr = sum(1 / file_rank for file_rank, _ in scored if file_rank is not None) / n
+    return files, regions, mrr
+
+
+SPLIT_NOTES = {
+    "heldout": ("> **HELDOUT SPLIT — Phase 6 only, not for tuning.** This report is "
+                "the final check after Phase 6. Do not use it to select retrieval "
+                "settings (issue #33)."),
+    "smoke": "Smoke split: a wiring check, not a gate.",
+}
+
+
+def _header(split: str, tasks: int, k: int, elapsed: float,
+            mode: str | None = None) -> list[str]:
+    depths = _depths(k)
+    span = (f"top-{depths[0]}" if len(depths) == 1
+            else f"top-{depths[0]} and top-{depths[1]}")
+    lead = f"Mode `{mode}`. Split" if mode else "Split"
+    lines = [
+        "# Retrieval quality (Gate 2)",
+        "",
+        f"{lead} `{split}` ({tasks} tasks), {span} chunks, "
+        f"generated {date.today().isoformat()} in {elapsed:.0f}s.",
+        "",
+    ]
+    note = SPLIT_NOTES.get(split)
+    if note:
+        lines += [note, ""]
+    return lines
+
+
+def _row(label: str, scored: list[tuple[int | None, int | None]]) -> str:
+    n = len(scored)
+    files, regions, mrr = _metrics(scored)
     return f"| {label} | {n} | {files:.3f} | {regions:.3f} | {mrr:.3f} |"
 
 
 def _overall(per_domain: dict[str, list[tuple[int | None, int | None]]]
              ) -> tuple[float, float, float]:
     everything = [pair for scored in per_domain.values() for pair in scored]
-    n = len(everything)
-    files = sum(1 for file_rank, _ in everything if file_rank is not None) / n
-    regions = sum(1 for _, region_rank in everything if region_rank is not None) / n
-    mrr = sum(1 / file_rank for file_rank, _ in everything if file_rank is not None) / n
-    return files, regions, mrr
+    return _metrics(everything)
+
+
+def _depth_row(label: str, scored: list[tuple[int | None, int | None]],
+               depths: list[int]) -> str:
+    n = len(scored)
+    cells = []
+    for depth in depths:
+        files, regions, mrr = _metrics(_clip(scored, depth))
+        cells.extend(f"{value:.3f}" for value in (files, regions, mrr))
+    return f"| {label} | {n} | " + " | ".join(cells) + " |"
 
 
 class TimedReranker:
@@ -209,23 +327,22 @@ def paired_delta(per_domain: dict[str, list[tuple[int | None, int | None]]],
 
 
 def report(per_domain: dict[str, list[tuple[int | None, int | None]]], mode: str,
-           elapsed: float, k: int = K) -> str:
+           elapsed: float, k: int = K, split: str = "evolve") -> str:
     everything = [pair for scored in per_domain.values() for pair in scored]
+    depths = _depths(k)
+    columns = " | ".join(
+        f"recall_file@{depth} | recall_region@{depth} | MRR@{depth}"
+        for depth in depths)
     lines = [
-        "# Retrieval quality (Gate 2)",
-        "",
-        f"Mode `{mode}`, top-{k} chunks, {len(everything)} tasks, "
-        f"generated {date.today().isoformat()} in {elapsed:.0f}s.",
-        "",
-        f"| domain | tasks | recall_file@{k} | recall_region@{k} | MRR@{k} |",
-        "|---|---|---|---|---|",
-        *[_row(domain, scored) for domain, scored in per_domain.items()],
-        _row("**all**", everything),
+        *_header(split, len(everything), k, elapsed, mode),
+        f"| domain | tasks | {columns} |",
+        "|" + "---|" * (2 + 3 * len(depths)),
+        *[_depth_row(domain, scored, depths) for domain, scored in per_domain.items()],
+        _depth_row("**all**", everything, depths),
         "",
     ]
-    recall_file = sum(1 for file_rank, _ in everything if file_rank is not None) / len(everything)
-    recall_region = sum(1 for _, r in everything if r is not None) / len(everything)
-    lines.append(f"Gate 2 (recall_file@{k} >= {GATE:.2f}): "
+    recall_file, recall_region, _ = _overall(at_depth(per_domain, TOOL_K))
+    lines.append(f"Gate 2 (recall_file@{TOOL_K} >= {GATE:.2f}): "
                  f"**{'PASS' if recall_file >= GATE else 'FAIL'}** ({recall_file:.3f}).")
     if recall_file < GATE:
         if mode == "bm25":
@@ -253,46 +370,95 @@ def report(per_domain: dict[str, list[tuple[int | None, int | None]]], mode: str
     return "\n".join(lines) + "\n"
 
 
+def _summary_row(label: str,
+                 per_domain: dict[str, list[tuple[int | None, int | None]]],
+                 seconds: float, tasks: int, depths: list[int]) -> str:
+    cells = []
+    for depth in depths:
+        cells.extend(f"{value:.3f}" for value in _overall(at_depth(per_domain, depth)))
+    return f"| {label} | {tasks} | " + " | ".join(cells) + f" | {seconds:.0f} |"
+
+
+def _best_rrf(metrics: dict[str, tuple[float, float, float]],
+              weighted: list[str]) -> str:
+    """Highest recall_file, then MRR, then region; the default ``hybrid`` wins ties."""
+    def key(label: str) -> tuple[float, float, float]:
+        files, regions, mrr = metrics[label]
+        return files, mrr, regions
+
+    return max(["hybrid", *weighted], key=key)
+
+
+def _rrf_prose(metrics: dict[str, tuple[float, float, float]],
+               weighted: list[str], best: str) -> str:
+    outcome = ("the default `hybrid` (1:1) wins" if best == "hybrid"
+               else f"`{best}` wins on recall_file@{TOOL_K}, then MRR@{TOOL_K}, "
+                    f"then recall_region@{TOOL_K}")
+    others = [label for label in weighted if label != best]
+    line = f"RRF sweep (bm25:dense), no rerank: {outcome}"
+    if others:
+        cells = "; ".join(
+            f"`{label}` {metrics[label][0]:.3f}/{metrics[label][1]:.3f}/"
+            f"{metrics[label][2]:.3f}" for label in others)
+        line += (f". Not in the table (recall_file@{TOOL_K}/recall_region@{TOOL_K}/"
+                 f"MRR@{TOOL_K}): {cells}")
+    return line + ". Not adopted: the tool path keeps 1:1 (issue #33 follow-up)."
+
+
 def ablation_report(runs: dict[str, tuple[dict[str, list[tuple[int | None, int | None]]],
                                           float]],
                     elapsed: float, rerank_seconds: float = 0.0,
-                    rerank_calls: int = 0, k: int = K) -> str:
+                    rerank_calls: int = 0, k: int = K,
+                    split: str = "evolve") -> str:
     """One report for repeated ``--mode`` flags: summary, per-domain tables, verdict."""
     first = next(iter(runs.values()))[0]
     tasks = sum(len(scored) for scored in first.values())
+    depths = _depths(k)
+    columns = " | ".join(
+        f"recall_file@{depth} | recall_region@{depth} | MRR@{depth}"
+        for depth in depths)
     lines = [
-        "# Retrieval quality (Gate 2)",
-        "",
-        f"Top-{k} chunks, {tasks} tasks, generated {date.today().isoformat()} "
-        f"in {elapsed:.0f}s.",
-        "",
+        *_header(split, tasks, k, elapsed),
         "## Ablation",
         "",
-        f"| mode | tasks | recall_file@{k} | recall_region@{k} | MRR@{k} | seconds |",
-        "|---|---|---|---|---|---|",
+        f"| mode | tasks | {columns} | seconds |",
+        "|" + "---|" * (3 + 3 * len(depths)),
     ]
-    metrics: dict[str, tuple[float, float, float]] = {}
-    for mode, (per_domain, seconds) in runs.items():
-        files, regions, mrr = _overall(per_domain)
-        metrics[mode] = (files, regions, mrr)
-        lines.append(f"| {mode} | {tasks} | {files:.3f} | {regions:.3f} | "
-                     f"{mrr:.3f} | {seconds:.0f} |")
+    metrics: dict[str, tuple[float, float, float]] = {
+        label: _overall(at_depth(per_domain, TOOL_K))
+        for label, (per_domain, _) in runs.items()
+    }
+    weighted = [label for label in runs if label.startswith(RRF_PREFIX)]
+    best = _best_rrf(metrics, weighted) if weighted else None
+    for label, (per_domain, seconds) in runs.items():
+        if label in weighted:
+            continue
+        lines.append(_summary_row(label, per_domain, seconds, tasks, depths))
+        if label == "hybrid" and best in weighted:
+            per_domain, seconds = runs[best]
+            lines.append(_summary_row(best, per_domain, seconds, tasks, depths))
     lines.append("")
+    if weighted:
+        lines += [_rrf_prose(metrics, weighted, best), ""]
     for mode, (per_domain, _) in runs.items():
+        if mode in weighted:
+            continue
+        primary = at_depth(per_domain, TOOL_K)
         lines += [
             f"### {mode}",
             "",
-            f"| domain | tasks | recall_file@{k} | recall_region@{k} | MRR@{k} |",
+            f"| domain | tasks | recall_file@{TOOL_K} | recall_region@{TOOL_K} | "
+            f"MRR@{TOOL_K} |",
             "|---|---|---|---|---|",
-            *[_row(domain, scored) for domain, scored in per_domain.items()],
-            _row("**all**", [pair for scored in per_domain.values() for pair in scored]),
+            *[_row(domain, scored) for domain, scored in primary.items()],
+            _row("**all**", [pair for scored in primary.values() for pair in scored]),
             "",
         ]
 
     hybrid = metrics.get("hybrid")
     if hybrid is not None:
         gate = hybrid[0] >= GATE
-        lines.append(f"Gate 2 (recall_file@{k} >= {GATE:.2f}): "
+        lines.append(f"Gate 2 (recall_file@{TOOL_K} >= {GATE:.2f}): "
                      f"**{'PASS' if gate else 'FAIL'}** ({hybrid[0]:.3f}).")
         if not gate:
             lines.append(
@@ -309,7 +475,8 @@ def ablation_report(runs: dict[str, tuple[dict[str, list[tuple[int | None, int |
             lines.append("Hybrid clears both file and region recall at the gate.")
         expected = [m for m in ("bm25", "dense", "hybrid") if m in metrics]
         deviations = []
-        names = (f"recall_file@{k}", f"recall_region@{k}", f"MRR@{k}")
+        names = (f"recall_file@{TOOL_K}", f"recall_region@{TOOL_K}",
+                 f"MRR@{TOOL_K}")
         for left, right in zip(expected, expected[1:]):
             for name, low, high in zip(names, metrics[left], metrics[right]):
                 if high < low:
@@ -322,30 +489,53 @@ def ablation_report(runs: dict[str, tuple[dict[str, list[tuple[int | None, int |
             lines.append("Ablation ordering holds on all three metrics: "
                          "hybrid >= dense-only >= BM25.")
 
-    rerank = metrics.get("hybrid+rerank")
-    if rerank is not None and hybrid is not None:
-        n, delta, low, high = paired_delta(
-            runs["hybrid"][0], runs["hybrid+rerank"][0])
-        if low > 0:
-            verdict = "The interval excludes zero: rerank improves file recall."
-        elif high < 0:
-            verdict = "The interval excludes zero: rerank reduces file recall."
-        else:
-            verdict = ("The interval includes zero: the file-recall change is not "
-                       "distinguishable from noise.")
-        latency = (f"{rerank_seconds:.1f}s over {rerank_calls} calls "
-                   f"({1000 * rerank_seconds / n:.1f} ms/task)")
-        lines += [
-            "",
-            f"Rerank delta: recall_file@{k} {delta:+.3f}, 95% CI "
-            f"[{low:+.3f}, {high:+.3f}] (paired bootstrap, n={n}, "
-            f"10000 resamples). {verdict}",
-            f"recall_region@{k} {rerank[1] - hybrid[1]:+.3f}; "
-            f"MRR@{k} {rerank[2] - hybrid[2]:+.3f}. Score latency: {latency}.",
-        ]
-        if rerank[0] >= GATE and rerank[1] >= GATE:
+    if "hybrid+rerank" in metrics and hybrid is not None:
+        base_run = runs["hybrid"][0]
+        after_run = runs["hybrid+rerank"][0]
+        depth_labels = [("the tool depth", TOOL_K)]
+        if k != TOOL_K:
+            depth_labels.append((f"top-{k}", k))
+        lines.append("")
+        tool_high = 0.0
+        for index, (label, depth) in enumerate(depth_labels):
+            base_at = at_depth(base_run, depth)
+            after_at = at_depth(after_run, depth)
+            n, delta, low, high = paired_delta(base_at, after_at)
+            if index == 0:
+                tool_high = high
+            if low > 0:
+                verdict = "The interval excludes zero: rerank improves file recall."
+            elif high < 0:
+                verdict = "The interval excludes zero: rerank reduces file recall."
+            else:
+                verdict = ("The interval includes zero: the file-recall change is "
+                           "not distinguishable from noise.")
+            base_metrics = _overall(base_at)
+            after_metrics = _overall(after_at)
+            region_line = (
+                f"recall_region@{depth} "
+                f"{after_metrics[1] - base_metrics[1]:+.3f}; "
+                f"MRR@{depth} {after_metrics[2] - base_metrics[2]:+.3f}.")
+            if index == len(depth_labels) - 1:
+                latency = (f"{rerank_seconds:.1f}s over {rerank_calls} calls "
+                           f"({1000 * rerank_seconds / n:.1f} ms/task)")
+                region_line += f" Score latency: {latency}."
+            lines += [
+                f"Rerank delta at {label}: recall_file@{depth} {delta:+.3f}, "
+                f"95% CI [{low:+.3f}, {high:+.3f}] (paired bootstrap, n={n}, "
+                f"10000 resamples). {verdict}",
+                region_line,
+            ]
+        if split == "evolve":
+            decision = "off by rule" if tool_high < 0 else "keep on"
+            lines.append(
+                "Rerank pin (issue #33 rule: keep on unless the evolve "
+                "file-recall CI at the tool depth lies entirely below zero): "
+                f"{decision}.")
+        primary_rerank = _overall(at_depth(after_run, TOOL_K))
+        if primary_rerank[0] >= GATE and primary_rerank[1] >= GATE:
             lines.append("Rerank clears both file and region recall at the gate.")
-        elif rerank[0] >= GATE:
+        elif primary_rerank[0] >= GATE:
             lines.append("Rerank clears file recall but not region recall at the gate.")
     lines.append("")
     lines.append(
@@ -364,17 +554,28 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, help="write the markdown here, default stdout")
     parser.add_argument("--rerank", action="store_true",
                         help="also run hybrid+rerank (needs scripts/serve_rerank.sh)")
+    parser.add_argument("--split", choices=agora_split.SETS, default="evolve",
+                        help="frozen task split (default evolve); heldout is Phase 6 only")
     parser.add_argument("--k", type=int, default=K,
-                        help=f"chunks per task (default {K}, the tool's default is 5)")
+                        help=f"deepest depth (default {K}); the report also scores "
+                             f"the tool's {TOOL_K}")
+    parser.add_argument("--rrf-weights", action="append", type=_rrf_weights,
+                        metavar="BM25:DENSE",
+                        help="repeatable weighted RRF preset, e.g. 1:2; "
+                             "needs --mode hybrid")
     args = parser.parse_args(argv)
 
-    if args.k < 1:
-        parser.error("--k must be positive")
+    if args.k < TOOL_K:
+        parser.error(f"--k must be at least {TOOL_K}, the tool's depth")
     modes = list(dict.fromkeys(args.mode or ("hybrid" if args.rerank else ["bm25"])))
     if args.rerank and "hybrid" not in modes:
         parser.error("--rerank needs the hybrid mode; add --mode hybrid")
+    if args.rrf_weights and "hybrid" not in modes:
+        parser.error("--rrf-weights needs the hybrid mode; add --mode hybrid")
 
     all_tasks = agora_tasks.load_tasks()
+    split = agora_split.load_split()
+    all_tasks = tasks_in_split(all_tasks, split, args.split)
     known = sorted({task.domain for task in all_tasks.values()})
     domains = args.domain or known
     unknown = [d for d in domains if d not in known]
@@ -402,15 +603,21 @@ def main(argv: list[str] | None = None) -> None:
         per_domain = evaluate(domains, all_tasks, mode="hybrid", embedder=embedder,
                               reranker=reranker, k=args.k)
         runs["hybrid+rerank"] = (per_domain, time.perf_counter() - mode_started)
+    for weights in args.rrf_weights or ():
+        mode_started = time.perf_counter()
+        per_domain = evaluate(domains, all_tasks, mode="hybrid", embedder=embedder,
+                              k=args.k, weights=weights)
+        runs[_rrf_label(weights)] = (per_domain, time.perf_counter() - mode_started)
     elapsed = time.perf_counter() - started
     if len(runs) == 1:
         mode, (per_domain, _) = next(iter(runs.items()))
-        markdown = report(per_domain, mode, elapsed, k=args.k)
+        markdown = report(per_domain, mode, elapsed, k=args.k, split=args.split)
     else:
         markdown = ablation_report(
             runs, elapsed,
             rerank_seconds=reranker.seconds if reranker else 0.0,
-            rerank_calls=reranker.calls if reranker else 0, k=args.k)
+            rerank_calls=reranker.calls if reranker else 0, k=args.k,
+            split=args.split)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(markdown, encoding="utf-8")
