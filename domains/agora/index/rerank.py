@@ -32,8 +32,8 @@ from typing import Protocol
 DEFAULT_URL = "http://127.0.0.1:8001/score"
 DEFAULT_MODEL = "Qwen3-Reranker-0.6B"
 BATCH_SIZE = 32
-TIMEOUT_S = 5.0          # one /score request; the old 120 s could hang an episode
-RETRIES = 1              # one retry for a transient network error
+TIMEOUT_S = 5.0  # one /score request; the old 120 s could hang an episode
+RETRIES = 1  # one retry for a transient network error
 RETRY_DELAY_S = 0.25
 BREAKER_COOLDOWN_S = 30.0
 MAX_ERROR_CHARS = 300
@@ -43,8 +43,7 @@ FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 class Reranker(Protocol):
     """The surface ``search.py`` needs: one score per document, in order."""
 
-    def score(self, query: str, documents: Sequence[str]) -> list[float]:
-        ...
+    def score(self, query: str, documents: Sequence[str]) -> list[float]: ...
 
 
 class RerankUnavailable(RuntimeError):
@@ -72,7 +71,8 @@ class _Breaker:
             if remaining > 0:
                 raise RerankUnavailable(
                     f"reranker circuit open for {remaining:.1f}s after: "
-                    f"{self._last_error}")
+                    f"{self._last_error}"
+                )
 
     def failure(self, exc: BaseException) -> None:
         message = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
@@ -113,8 +113,13 @@ def _transient(exc: Exception) -> bool:
 class VllmReranker:
     """``/score`` client with bounded batches and deterministic ordering."""
 
-    def __init__(self, url: str = DEFAULT_URL, model: str = DEFAULT_MODEL,
-                 batch_size: int = BATCH_SIZE, timeout: float = TIMEOUT_S):
+    def __init__(
+        self,
+        url: str = DEFAULT_URL,
+        model: str = DEFAULT_MODEL,
+        batch_size: int = BATCH_SIZE,
+        timeout: float = TIMEOUT_S,
+    ):
         self.url = url
         self.model = model
         self.batch_size = max(1, int(batch_size))
@@ -128,12 +133,16 @@ class VllmReranker:
         scores: list[float] = []
         try:
             for start in range(0, len(documents), self.batch_size):
-                scores.extend(self._score_batch(
-                    query, list(documents[start:start + self.batch_size])))
+                scores.extend(
+                    self._score_batch(
+                        query, list(documents[start : start + self.batch_size])
+                    )
+                )
             if len(scores) != len(documents):
                 raise RuntimeError(
                     f"reranker returned {len(scores)} scores for "
-                    f"{len(documents)} documents")
+                    f"{len(documents)} documents"
+                )
         except Exception as exc:
             _BREAKER.failure(exc)
             raise
@@ -141,38 +150,44 @@ class VllmReranker:
         return scores
 
     def _score_batch(self, query: str, documents: list[str]) -> list[float]:
-        body = json.dumps({
-            "model": self.model,
-            "queries": query,
-            "documents": documents,
-        }).encode("utf-8")
+        body = json.dumps(
+            {
+                "model": self.model,
+                "queries": query,
+                "documents": documents,
+            }
+        ).encode("utf-8")
         request = urllib.request.Request(
-            self.url, data=body, headers={"Content-Type": "application/json"})
+            self.url, data=body, headers={"Content-Type": "application/json"}
+        )
         for attempt in range(RETRIES + 1):
             try:
-                with urllib.request.urlopen(
-                        request, timeout=self.timeout) as response:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     payload = json.load(response)
                 break
             except (urllib.error.URLError, TimeoutError) as exc:
                 if attempt >= RETRIES or not _transient(exc):
                     raise RuntimeError(
                         f"reranker request failed at {self.url}: {exc}. "
-                        "Search continues with the RRF order.") from exc
+                        "Search continues with the RRF order."
+                    ) from exc
                 time.sleep(RETRY_DELAY_S)
             except json.JSONDecodeError as exc:
                 raise RuntimeError(
-                    f"reranker returned non-JSON from {self.url}: {exc}") from exc
+                    f"reranker returned non-JSON from {self.url}: {exc}"
+                ) from exc
 
         if not isinstance(payload, dict):
             raise RuntimeError(
-                f"reranker returned {type(payload).__name__}, not an object")
+                f"reranker returned {type(payload).__name__}, not an object"
+            )
         rows = payload.get("data")
         if not isinstance(rows, list) or len(rows) != len(documents):
             raise RuntimeError(
                 f"reranker returned {type(rows).__name__} "
                 f"{len(rows) if isinstance(rows, list) else '?'} rows for "
-                f"{len(documents)} documents")
+                f"{len(documents)} documents"
+            )
         ordered = sorted(rows, key=lambda row: int(row["index"]))
         indices = [int(row["index"]) for row in ordered]
         if indices != list(range(len(documents))):

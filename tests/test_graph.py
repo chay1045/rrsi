@@ -22,9 +22,17 @@ import harness.tools as tools  # noqa: E402
 
 
 def call(name, args, call_id="c1"):
-    return {"role": "assistant", "content": None, "tool_calls": [
-        {"id": call_id, "type": "function",
-         "function": {"name": name, "arguments": json.dumps(args)}}]}
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+        ],
+    }
 
 
 def scripted(*replies):
@@ -94,34 +102,46 @@ def test_tool_exception_is_an_error_string(monkeypatch):
 
 def test_usage_is_summed_but_not_sent_back():
     client = scripted(
-        {**call("nope", {}),
-         "usage": {"total_tokens": 11,
-                   "prompt_tokens_details": {"cached_tokens": 4}}},
-        {**call("answer", {"value": "3"}), "usage": {"total_tokens": 7}})
+        {
+            **call("nope", {}),
+            "usage": {
+                "total_tokens": 11,
+                "prompt_tokens_details": {"cached_tokens": 4},
+            },
+        },
+        {**call("answer", {"value": "3"}), "usage": {"total_tokens": 7}},
+    )
     state = graph.run("q", client, CTX)
     assert state["usage"] == {"total_tokens": 18, "cached_tokens": 4}
     assert all("usage" not in m for m in state["messages"])
 
 
 def test_usage_anchor_survives_the_usage_sum():
-    client = scripted({**call("answer", {"value": "1"}),
-                       "usage": {"total_tokens": 100, "prompt_tokens": 90}})
+    client = scripted(
+        {
+            **call("answer", {"value": "1"}),
+            "usage": {"total_tokens": 100, "prompt_tokens": 90},
+        }
+    )
     state = graph.run("q", client, CTX)
 
     assert state["anchor"] == {
         "chars": context.total_chars(client.calls[0], tools.SPECS),
-        "tokens": 90}
+        "tokens": 90,
+    }
 
 
 def test_exact_count_tracks_the_reported_prompt_tokens():
-    client = scripted({**call("answer", {"value": "1"}),
-                       "usage": {"total_tokens": 110, "prompt_tokens": 102}})
-    state = graph.run("q", client, CTX,
-                      count=lambda messages, specs=None: 101)
+    client = scripted(
+        {
+            **call("answer", {"value": "1"}),
+            "usage": {"total_tokens": 110, "prompt_tokens": 102},
+        }
+    )
+    state = graph.run("q", client, CTX, count=lambda messages, specs=None: 101)
 
     drift = state["token_drift"][0]
-    assert drift == {"turn": 1, "predicted": 101, "actual": 102,
-                     "ratio": 0.0098}
+    assert drift == {"turn": 1, "predicted": 101, "actual": 102, "ratio": 0.0098}
     assert drift["ratio"] <= 0.01
     assert state["anchor"]["tokens"] == 102
 
@@ -132,8 +152,16 @@ def test_exact_counter_drives_the_compaction_trigger(monkeypatch):
     monkeypatch.setattr(policy, "CONTEXT_TOKENS", 100)
     monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 10)
     monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
-    monkeypatch.setattr(tools, "SPECS", [{"type": "function", "function": {
-        "name": "grep", "description": "", "parameters": {}}}])
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
 
     def count(messages, specs=None):
@@ -142,8 +170,13 @@ def test_exact_counter_drives_the_compaction_trigger(monkeypatch):
 
     replies = [call("grep", {"pattern": f"q{i}"}, f"c{i}") for i in range(5)]
     replies.append(call("answer", {"value": "1"}, "c9"))
-    state = graph.run("q", scripted(*replies), CTX, count=count,
-                      summarize=lambda request: {"content": "## Objective\n- q"})
+    state = graph.run(
+        "q",
+        scripted(*replies),
+        CTX,
+        count=count,
+        summarize=lambda request: {"content": "## Objective\n- q"},
+    )
 
     event = state["compactions"][0]
     assert event["before_tokens"] == 1000
@@ -169,20 +202,23 @@ def test_content_reply_without_tools_ends_the_episode():
 
 
 def test_empty_turn_is_nudged_then_recovers():
-    client = scripted({"role": "assistant", "content": None},
-                      call("answer", {"value": "7"}))
+    client = scripted(
+        {"role": "assistant", "content": None}, call("answer", {"value": "7"})
+    )
     state = graph.run("q", client, CTX)
     assert state["answer"] == "7"
     assert state["turns"] == 2
     assert state["empty_retries"] == 1
-    assert any(message["role"] == "user"
-               and message["content"] == policy.EMPTY_TURN_NUDGE
-               for message in client.calls[1])
+    assert any(
+        message["role"] == "user" and message["content"] == policy.EMPTY_TURN_NUDGE
+        for message in client.calls[1]
+    )
 
 
 def test_whitespace_reply_is_an_empty_turn():
-    client = scripted({"role": "assistant", "content": "   "},
-                      call("answer", {"value": "8"}))
+    client = scripted(
+        {"role": "assistant", "content": "   "}, call("answer", {"value": "8"})
+    )
     state = graph.run("q", client, CTX)
     assert state["answer"] == "8"
     assert state["empty_retries"] == 1
@@ -209,15 +245,15 @@ def test_empty_turn_at_the_turn_cap_does_not_retry(monkeypatch):
 
 def test_duplicate_call_sends_one_ephemeral_repeat_nudge(monkeypatch):
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
-    client = scripted(call("grep", {"pattern": "x"}, "c1"),
-                      call("grep", {"pattern": "x"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    client = scripted(
+        call("grep", {"pattern": "x"}, "c1"),
+        call("grep", {"pattern": "x"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     state = graph.run("q", client, CTX)
 
-    assert client.calls[2][-1] == {"role": "user",
-                                   "content": policy.REPEAT_NUDGE}
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for m in state["messages"])
+    assert client.calls[2][-1] == {"role": "user", "content": policy.REPEAT_NUDGE}
+    assert not any(m.get("content") == policy.REPEAT_NUDGE for m in state["messages"])
     assert state["answer"] == "1"
 
 
@@ -228,33 +264,51 @@ def test_repeated_identical_calls_produce_one_nudge(monkeypatch):
     client = scripted(*replies)
     state = graph.run("q", client, CTX)
 
-    assert sum(m.get("content") == policy.REPEAT_NUDGE
-               for request in client.calls for m in request) == 1
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for m in state["messages"])
+    assert (
+        sum(
+            m.get("content") == policy.REPEAT_NUDGE
+            for request in client.calls
+            for m in request
+        )
+        == 1
+    )
+    assert not any(m.get("content") == policy.REPEAT_NUDGE for m in state["messages"])
 
 
 def test_distinct_calls_do_not_send_the_repeat_nudge(monkeypatch):
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
-    client = scripted(call("grep", {"pattern": "x"}, "c1"),
-                      call("grep", {"pattern": "y"}, "c2"),
-                      call("grep", {"pattern": "x", "path": "b.md"}, "c3"),
-                      call("answer", {"value": "1"}, "c4"))
+    client = scripted(
+        call("grep", {"pattern": "x"}, "c1"),
+        call("grep", {"pattern": "y"}, "c2"),
+        call("grep", {"pattern": "x", "path": "b.md"}, "c3"),
+        call("answer", {"value": "1"}, "c4"),
+    )
     graph.run("q", client, CTX)
 
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for request in client.calls for m in request)
+    assert not any(
+        m.get("content") == policy.REPEAT_NUDGE
+        for request in client.calls
+        for m in request
+    )
 
 
 def test_repeat_detection_normalizes_argument_order_and_keys(monkeypatch):
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
-    client = scripted(call("grep", {" pattern": "x", "path": "a.md"}, "c1"),
-                      call("grep", {"path": "a.md", "pattern": "x"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    client = scripted(
+        call("grep", {" pattern": "x", "path": "a.md"}, "c1"),
+        call("grep", {"path": "a.md", "pattern": "x"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     graph.run("q", client, CTX)
 
-    assert sum(m.get("content") == policy.REPEAT_NUDGE
-               for request in client.calls for m in request) == 1
+    assert (
+        sum(
+            m.get("content") == policy.REPEAT_NUDGE
+            for request in client.calls
+            for m in request
+        )
+        == 1
+    )
 
 
 def test_recent_calls_keeps_the_last_twenty(monkeypatch):
@@ -264,8 +318,7 @@ def test_recent_calls_keeps_the_last_twenty(monkeypatch):
     state = graph.run("q", scripted(*replies), CTX)
 
     assert len(state["recent_calls"]) == policy.REPEAT_WINDOW
-    assert all(set(record) == {"key", "result"}
-               for record in state["recent_calls"])
+    assert all(set(record) == {"key", "result"} for record in state["recent_calls"])
 
 
 def test_repeated_search_after_new_evidence_is_allowed(monkeypatch):
@@ -273,38 +326,52 @@ def test_repeated_search_after_new_evidence_is_allowed(monkeypatch):
         return "A" if name == "search_docs" else "B"
 
     monkeypatch.setattr(tools, "dispatch", dispatch)
-    client = scripted(call("search_docs", {"query": "q"}, "c1"),
-                      call("read_file", {"path": "a.md"}, "c2"),
-                      call("search_docs", {"query": "q"}, "c3"),
-                      call("answer", {"value": "1"}, "c4"))
+    client = scripted(
+        call("search_docs", {"query": "q"}, "c1"),
+        call("read_file", {"path": "a.md"}, "c2"),
+        call("search_docs", {"query": "q"}, "c3"),
+        call("answer", {"value": "1"}, "c4"),
+    )
     graph.run("q", client, CTX)
 
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for request in client.calls for m in request)
+    assert not any(
+        m.get("content") == policy.REPEAT_NUDGE
+        for request in client.calls
+        for m in request
+    )
 
 
 def test_repeated_call_with_changed_result_is_allowed(monkeypatch):
     outputs = iter(["A", "B"])
-    monkeypatch.setattr(tools, "dispatch",
-                        lambda name, args, ctx: next(outputs))
-    client = scripted(call("search_docs", {"query": "q"}, "c1"),
-                      call("search_docs", {"query": "q"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: next(outputs))
+    client = scripted(
+        call("search_docs", {"query": "q"}, "c1"),
+        call("search_docs", {"query": "q"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     graph.run("q", client, CTX)
 
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for request in client.calls for m in request)
+    assert not any(
+        m.get("content") == policy.REPEAT_NUDGE
+        for request in client.calls
+        for m in request
+    )
 
 
 def test_reworded_search_with_the_same_result_is_allowed(monkeypatch):
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "A")
-    client = scripted(call("search_docs", {"query": "q1"}, "c1"),
-                      call("search_docs", {"query": "q2"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    client = scripted(
+        call("search_docs", {"query": "q1"}, "c1"),
+        call("search_docs", {"query": "q2"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     graph.run("q", client, CTX)
 
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for request in client.calls for m in request)
+    assert not any(
+        m.get("content") == policy.REPEAT_NUDGE
+        for request in client.calls
+        for m in request
+    )
 
 
 def test_repeated_search_with_unchanged_result_is_nudged_once(monkeypatch):
@@ -314,18 +381,25 @@ def test_repeated_search_with_unchanged_result_is_nudged_once(monkeypatch):
     client = scripted(*replies)
     state = graph.run("q", client, CTX)
 
-    assert sum(m.get("content") == policy.REPEAT_NUDGE
-               for request in client.calls for m in request) == 1
-    assert not any(m.get("content") == policy.REPEAT_NUDGE
-                   for m in state["messages"])
+    assert (
+        sum(
+            m.get("content") == policy.REPEAT_NUDGE
+            for request in client.calls
+            for m in request
+        )
+        == 1
+    )
+    assert not any(m.get("content") == policy.REPEAT_NUDGE for m in state["messages"])
     assert state["answer"] == "1"
 
 
 def test_ephemeral_nudge_is_included_in_the_exact_count(monkeypatch):
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
-    pending = [call("grep", {"pattern": "x"}, "c1"),
-               call("grep", {"pattern": "x"}, "c2"),
-               call("answer", {"value": "1"}, "c3")]
+    pending = [
+        call("grep", {"pattern": "x"}, "c1"),
+        call("grep", {"pattern": "x"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    ]
 
     def count(messages, specs=None):
         return 100 + sum(len(str(m.get("content") or "")) for m in messages)
@@ -338,8 +412,7 @@ def test_ephemeral_nudge_is_included_in_the_exact_count(monkeypatch):
     state = graph.run("q", client, CTX, count=count)
 
     # The nudge turn's predicted count includes the ephemeral user message.
-    nudge_turn = [record for record in state["token_drift"]
-                  if record["turn"] == 3][0]
+    nudge_turn = [record for record in state["token_drift"] if record["turn"] == 3][0]
     assert nudge_turn["predicted"] == nudge_turn["actual"]
     assert nudge_turn["ratio"] == 0.0
 
@@ -348,16 +421,20 @@ def test_repeat_nudge_is_not_appended_in_the_final_phase(monkeypatch):
     monkeypatch.setattr(policy, "MAX_TURNS", 3)
     monkeypatch.setattr(policy, "FINAL_TURNS", 2)
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
-    client = scripted(call("grep", {"pattern": "x"}, "c1"),
-                      call("grep", {"pattern": "x"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    client = scripted(
+        call("grep", {"pattern": "x"}, "c1"),
+        call("grep", {"pattern": "x"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     state = graph.run("q", client, CTX)
 
     contents = [m.get("content") for m in state["messages"]]
     assert policy.REPEAT_NUDGE not in contents
     assert contents.count(final_nudge(2)) == 1
-    assert client.calls[-1][-1] == {"role": "user",
-                                    "content": policy.FINAL_ANSWER_NUDGE}
+    assert client.calls[-1][-1] == {
+        "role": "user",
+        "content": policy.FINAL_ANSWER_NUDGE,
+    }
 
 
 def test_repeated_calls_stay_bounded_by_max_turns(monkeypatch):
@@ -384,27 +461,29 @@ def test_final_phase_keeps_the_tool_list_and_restricts_the_choice(monkeypatch):
     assert client.specs[0] == tools.SPECS
     assert client.specs[1] == tools.SPECS
     assert client.forces[1] == "required"
-    assert client.calls[1][-1] == {"role": "user",
-                                   "content": final_nudge(2)}
+    assert client.calls[1][-1] == {"role": "user", "content": final_nudge(2)}
     assert state["turns"] == 2
     assert state["final_nudged"] is True
     assert state["answer"] == "4"
     assert len(client.calls) == 2  # no turn after the answer
 
 
-def test_final_phase_allows_python_on_the_first_final_turn_then_forces_answer(monkeypatch):
+def test_final_phase_allows_python_on_the_first_final_turn_then_forces_answer(
+    monkeypatch,
+):
     monkeypatch.setattr(policy, "MAX_TURNS", 3)
     monkeypatch.setattr(policy, "FINAL_TURNS", 2)
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "computed 4")
-    client = scripted(call("python", {"code": "collect"}, "c1"),
-                      call("python", {"code": "compute"}, "c2"),
-                      call("answer", {"value": "4"}, "c3"))
+    client = scripted(
+        call("python", {"code": "collect"}, "c1"),
+        call("python", {"code": "compute"}, "c2"),
+        call("answer", {"value": "4"}, "c3"),
+    )
     state = graph.run("q", client, CTX)
 
     assert client.forces[1] == "required"
     assert client.forces[2] == "answer"
-    assert client.calls[2][-1] == {"role": "user",
-                                   "content": policy.FINAL_ANSWER_NUDGE}
+    assert client.calls[2][-1] == {"role": "user", "content": policy.FINAL_ANSWER_NUDGE}
     results = [m for m in state["messages"] if m.get("role") == "tool"]
     assert results[-2]["content"] == "computed 4"
     assert state["turns"] == 3
@@ -449,10 +528,11 @@ def test_final_phase_allows_ten_tool_turns_before_the_forced_answer(monkeypatch)
     assert client.forces[0] is None
     assert client.forces[1:11] == ["required"] * 10
     assert client.forces[11] == "answer"
-    assert client.calls[1][-1] == {"role": "user",
-                                   "content": final_nudge(11)}
-    assert client.calls[11][-1] == {"role": "user",
-                                    "content": policy.FINAL_ANSWER_NUDGE}
+    assert client.calls[1][-1] == {"role": "user", "content": final_nudge(11)}
+    assert client.calls[11][-1] == {
+        "role": "user",
+        "content": policy.FINAL_ANSWER_NUDGE,
+    }
     assert state["turns"] == 12
     assert state["answer"] == "4"
 
@@ -460,17 +540,16 @@ def test_final_phase_allows_ten_tool_turns_before_the_forced_answer(monkeypatch)
 def test_final_phase_appends_the_nudge_once(monkeypatch):
     monkeypatch.setattr(policy, "MAX_TURNS", 3)
     monkeypatch.setattr(policy, "FINAL_TURNS", 2)
-    client = scripted(call("nope", {}, "c1"), call("nope", {}, "c2"),
-                      call("nope", {}, "c3"))
+    client = scripted(
+        call("nope", {}, "c1"), call("nope", {}, "c2"), call("nope", {}, "c3")
+    )
     state = graph.run("q", client, CTX)
 
-    nudges = [m for m in state["messages"]
-              if m.get("content") == final_nudge(2)]
+    nudges = [m for m in state["messages"] if m.get("content") == final_nudge(2)]
     assert len(nudges) == 1
     assert client.forces[1] == "required"
     assert client.forces[2] == "answer"
-    assert client.calls[2][-1] == {"role": "user",
-                                   "content": policy.FINAL_ANSWER_NUDGE}
+    assert client.calls[2][-1] == {"role": "user", "content": policy.FINAL_ANSWER_NUDGE}
     assert state["turns"] == 3
     assert state["answered"] is False
 
@@ -496,8 +575,7 @@ def test_final_answer_nudge_still_requires_the_answer_tool(monkeypatch):
 
     assert client.specs[0] == tools.SPECS
     assert client.forces[0] == "answer"
-    assert client.calls[0][-1] == {"role": "user",
-                                   "content": policy.FINAL_ANSWER_NUDGE}
+    assert client.calls[0][-1] == {"role": "user", "content": policy.FINAL_ANSWER_NUDGE}
     assert "Only the answer tool" in policy.FINAL_ANSWER_NUDGE
     assert state["turns"] == 1
     assert state["answered"] is False
@@ -508,13 +586,29 @@ def test_cut_point_keeps_tool_results_with_their_call():
     messages = [
         {"role": "system", "content": "S"},
         {"role": "user", "content": "task"},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "a", "type": "function",
-             "function": {"name": "grep", "arguments": "{}"}}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "a",
+                    "type": "function",
+                    "function": {"name": "grep", "arguments": "{}"},
+                }
+            ],
+        },
         {"role": "tool", "tool_call_id": "a", "content": "x" * 500},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "b", "type": "function",
-             "function": {"name": "grep", "arguments": "{}"}}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "b",
+                    "type": "function",
+                    "function": {"name": "grep", "arguments": "{}"},
+                }
+            ],
+        },
         {"role": "tool", "tool_call_id": "b", "content": "y"},
     ]
     cut = context.cut_point(messages, keep_tokens=1, ratio=1.0)
@@ -549,13 +643,15 @@ def test_prefix_is_append_only_between_turns(monkeypatch):
     monkeypatch.setattr(policy, "MAX_TURNS", 4)
     monkeypatch.setattr(policy, "FINAL_TURNS", 0)
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
-    client = scripted(call("grep", {"pattern": "a"}, "c1"),
-                      call("grep", {"pattern": "b"}, "c2"),
-                      call("answer", {"value": "1"}, "c3"))
+    client = scripted(
+        call("grep", {"pattern": "a"}, "c1"),
+        call("grep", {"pattern": "b"}, "c2"),
+        call("answer", {"value": "1"}, "c3"),
+    )
     graph.run("q", client, CTX)
 
     for previous, current in zip(client.calls, client.calls[1:]):
-        assert current[:len(previous)] == previous
+        assert current[: len(previous)] == previous
 
 
 def test_budget_compacts_older_turns_into_one_summary(monkeypatch):
@@ -564,8 +660,16 @@ def test_budget_compacts_older_turns_into_one_summary(monkeypatch):
     monkeypatch.setattr(policy, "CONTEXT_TOKENS", 3000)
     monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 400)
     monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
-    monkeypatch.setattr(tools, "SPECS", [{"type": "function", "function": {
-        "name": "grep", "description": "", "parameters": {}}}])
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
 
     requests = []
@@ -602,8 +706,16 @@ def test_summary_input_is_bounded_when_a_turn_overshoots(monkeypatch):
     monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 500)
     monkeypatch.setattr(policy, "SUMMARY_MAX_TOKENS", 2000)
     monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
-    monkeypatch.setattr(tools, "SPECS", [{"type": "function", "function": {
-        "name": "grep", "description": "", "parameters": {}}}])
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
 
     requests = []
@@ -630,15 +742,22 @@ def test_exact_counter_bounds_the_summary_request(monkeypatch):
     monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 500)
     monkeypatch.setattr(policy, "SUMMARY_MAX_TOKENS", 2000)
     monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
-    monkeypatch.setattr(tools, "SPECS", [{"type": "function", "function": {
-        "name": "grep", "description": "", "parameters": {}}}])
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
 
     requests = []
 
     def count(messages, specs=None):
-        if (messages
-                and messages[0].get("content") == graph.prompts.SUMMARY_SYSTEM):
+        if messages and messages[0].get("content") == graph.prompts.SUMMARY_SYSTEM:
             return len(messages[1].get("content") or "")
         return 11000 if len(messages) >= 18 else 10
 
@@ -648,8 +767,7 @@ def test_exact_counter_bounds_the_summary_request(monkeypatch):
 
     replies = [call("grep", {"pattern": f"q{i}"}, f"c{i}") for i in range(12)]
     replies.append(call("answer", {"value": "1"}, "c99"))
-    state = graph.run("q", scripted(*replies), CTX, summarize=summarize,
-                      count=count)
+    state = graph.run("q", scripted(*replies), CTX, summarize=summarize, count=count)
 
     token_limit = 12000 - 2000 - 4096
     event = state["compactions"][0]
@@ -666,21 +784,33 @@ def test_failed_summary_falls_back_and_keeps_the_episode_alive(monkeypatch):
     monkeypatch.setattr(policy, "CONTEXT_TOKENS", 3000)
     monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 400)
     monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
-    monkeypatch.setattr(tools, "SPECS", [{"type": "function", "function": {
-        "name": "grep", "description": "", "parameters": {}}}])
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
     monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
 
     replies = [call("grep", {"pattern": f"q{i}"}, f"c{i}") for i in range(5)]
     replies.append(call("answer", {"value": "1"}, "c9"))
-    state = graph.run("q", scripted(*replies), CTX,
-                      summarize=lambda request: {"content": "partial",
-                                                 "truncated": True})
+    state = graph.run(
+        "q",
+        scripted(*replies),
+        CTX,
+        summarize=lambda request: {"content": "partial", "truncated": True},
+    )
 
     event = state["compactions"][0]
     assert event["fallback"] is True
     assert "output limit" in event["error"]
-    assert not any(context.SUMMARY_PREFIX in str(m.get("content"))
-                   for m in state["messages"])
+    assert not any(
+        context.SUMMARY_PREFIX in str(m.get("content")) for m in state["messages"]
+    )
     assert state["answer"] == "1"
 
 
@@ -699,15 +829,18 @@ def test_read_file_stays_inside_the_domain_docs(tmp_path):
         tools.read_file("../../etc/passwd", 1, 2, ctx=ctx)
 
 
-@pytest.mark.parametrize("path", [
-    "a.md",
-    "D/a.md",
-    "documents/a.md",
-    "documents/D/a.md",
-    "/data/documents/D/a.md",
-    "D/D/a.md",
-    "documents/D/D/a.md",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "a.md",
+        "D/a.md",
+        "documents/a.md",
+        "documents/D/a.md",
+        "/data/documents/D/a.md",
+        "D/D/a.md",
+        "documents/D/D/a.md",
+    ],
+)
 def test_read_file_accepts_every_document_path_form(tmp_path, path):
     docs = tmp_path / "documents" / "D"
     docs.mkdir(parents=True)
@@ -716,13 +849,16 @@ def test_read_file_accepts_every_document_path_form(tmp_path, path):
     assert "two" in tools.read_file(path, 1, 2, ctx=ctx)
 
 
-@pytest.mark.parametrize("path", [
-    "/other/D/a.md",
-    "/data/documents/Other/a.md",
-    "../../etc/passwd",
-    "documents/../../etc/passwd",
-    "documents/D/../../../etc/passwd",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/other/D/a.md",
+        "/data/documents/Other/a.md",
+        "../../etc/passwd",
+        "documents/../../etc/passwd",
+        "documents/D/../../../etc/passwd",
+    ],
+)
 def test_read_file_rejects_paths_outside_the_domain(tmp_path, path):
     (tmp_path / "documents" / "D").mkdir(parents=True)
     ctx = tools.Context("D", data_dir=tmp_path)
@@ -776,8 +912,9 @@ def test_leading_space_argument_key_is_stripped(monkeypatch):
         return "ok"
 
     monkeypatch.setattr(tools, "dispatch", capture)
-    client = scripted(call("read_file", {" path": "a.md", "start": 1}),
-                      call("answer", {"value": "1"}))
+    client = scripted(
+        call("read_file", {" path": "a.md", "start": 1}), call("answer", {"value": "1"})
+    )
     graph.run("q", client, CTX)
     assert seen == {"path": "a.md", "start": 1}
 
@@ -795,7 +932,9 @@ def test_python_sees_documents_only(tmp_path, monkeypatch):
     monkeypatch.delenv("AGORA_SCRATCH", raising=False)
     (tmp_path / "documents" / "D").mkdir(parents=True)
     ctx = tools.Context("D", data_dir=tmp_path)
-    out = tools.python("import os; print(os.listdir(os.environ['AGORA_DATA']))", ctx=ctx)
+    out = tools.python(
+        "import os; print(os.listdir(os.environ['AGORA_DATA']))", ctx=ctx
+    )
     assert "documents" in out and "tasks" not in out
 
 
@@ -808,12 +947,16 @@ def test_python_calls_share_one_scratchpad(tmp_path, monkeypatch):
     first = tools.python(
         "import os; from pathlib import Path; "
         "Path('notes.md').write_text('q -> 12 pp\\n'); "
-        "print(os.getcwd()); print(Path('documents/D').is_dir())", ctx=ctx)
+        "print(os.getcwd()); print(Path('documents/D').is_dir())",
+        ctx=ctx,
+    )
     second = tools.python(
         "import os; from pathlib import Path; "
         "print(Path('notes.md').read_text(), end=''); "
         "print(Path('documents').is_symlink()); "
-        "print('AGORA_SCRATCH' in os.environ)", ctx=ctx)
+        "print('AGORA_SCRATCH' in os.environ)",
+        ctx=ctx,
+    )
 
     assert Path(first.splitlines()[0]) == scratch.resolve()
     assert first.splitlines()[1] == "True"
@@ -828,8 +971,9 @@ def test_python_repairs_a_stale_documents_link(tmp_path, monkeypatch):
     monkeypatch.setenv("AGORA_SCRATCH", str(scratch))
     ctx = tools.Context("D", data_dir=tmp_path)
 
-    out = tools.python("from pathlib import Path; print(Path('documents/D').is_dir())",
-                       ctx=ctx)
+    out = tools.python(
+        "from pathlib import Path; print(Path('documents/D').is_dir())", ctx=ctx
+    )
 
     assert out.strip() == "True"
     assert (scratch / "documents").resolve() == (tmp_path / "documents").resolve()

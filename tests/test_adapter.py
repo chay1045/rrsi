@@ -17,20 +17,28 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from rrsi.components import K, normalize      # noqa: E402
-from rrsi.critic import precheck              # noqa: E402
-from rrsi.domain import load_domain           # noqa: E402
+from rrsi.components import K, normalize  # noqa: E402
+from rrsi.critic import precheck  # noqa: E402
+from rrsi.domain import load_domain  # noqa: E402
 
 DOMAIN = load_domain("agora")
 ADAPTER = sys.modules["domains.agora.adapter"]
 
 ROWS = [
-    {"id": "q_0001", "domain": "Finance & Economics",
-     "query": "what is the margin?", "answer": "10.37 pp",
-     "reference_files": [{"path": "documents/Finance & Economics/a.md"}]},
-    {"id": "q_0002", "domain": "Finance & Economics",
-     "query": "what is the rate?", "answer": "6.3",
-     "reference_files": []},
+    {
+        "id": "q_0001",
+        "domain": "Finance & Economics",
+        "query": "what is the margin?",
+        "answer": "10.37 pp",
+        "reference_files": [{"path": "documents/Finance & Economics/a.md"}],
+    },
+    {
+        "id": "q_0002",
+        "domain": "Finance & Economics",
+        "query": "what is the rate?",
+        "answer": "6.3",
+        "reference_files": [],
+    },
 ]
 
 
@@ -39,7 +47,8 @@ def corpus(tmp_path, monkeypatch):
     tasks_dir = tmp_path / "tasks"
     tasks_dir.mkdir()
     (tasks_dir / "Finance & Economics.jsonl").write_text(
-        "\n".join(json.dumps(row) for row in ROWS) + "\n", encoding="utf-8")
+        "\n".join(json.dumps(row) for row in ROWS) + "\n", encoding="utf-8"
+    )
     monkeypatch.setattr(ADAPTER.agora_tasks, "TASKS_DIR", tasks_dir)
     ADAPTER._load_tasks.cache_clear()
     DOMAIN._critic_patterns = None
@@ -49,8 +58,11 @@ def corpus(tmp_path, monkeypatch):
 
 
 def test_frozen_split_is_stratified_and_disjoint():
-    evolve, heldout, smoke = (set(DOMAIN.evolve_ids()), set(DOMAIN.heldout_ids()),
-                              set(DOMAIN.smoke_ids()))
+    evolve, heldout, smoke = (
+        set(DOMAIN.evolve_ids()),
+        set(DOMAIN.heldout_ids()),
+        set(DOMAIN.smoke_ids()),
+    )
     assert (len(evolve), len(heldout), len(smoke)) == (24, 24, 8)
     assert not (evolve & heldout or evolve & smoke or heldout & smoke)
     domains = {task_id.rpartition("/")[0] for task_id in evolve | heldout | smoke}
@@ -61,19 +73,28 @@ def test_score_folds_exact_match_tokens_and_missing(tmp_path, corpus):
     runs = tmp_path / "runs"
     job = runs / "jobs" / "base"
     for trial, answer, tokens, answered in (
-            (0, "10.37 pp\n", 123, True), (1, None, None, False)):
+        (0, "10.37 pp\n", 123, True),
+        (1, None, None, False),
+    ):
         out = job / f"s{trial}" / "Finance & Economics__q_0001"
         out.mkdir(parents=True)
-        (out / "trajectory.json").write_text(json.dumps(
-            {"status": "ok", "answered": answered,
-             "usage": {"total_tokens": tokens or 0}}))
+        (out / "trajectory.json").write_text(
+            json.dumps(
+                {
+                    "status": "ok",
+                    "answered": answered,
+                    "usage": {"total_tokens": tokens or 0},
+                }
+            )
+        )
         if answer is not None:
             (out / "answer.txt").write_text(answer)
     out = job / "s0" / "Finance & Economics__q_0002"
     out.mkdir(parents=True)
     (out / "answer.txt").write_text("wrong\n")
-    (out / "trajectory.json").write_text(json.dumps(
-        {"status": "ok", "answered": True, "usage": {"total_tokens": 7}}))
+    (out / "trajectory.json").write_text(
+        json.dumps({"status": "ok", "answered": True, "usage": {"total_tokens": 7}})
+    )
 
     ids = ["Finance & Economics/q_0001", "Finance & Economics/q_0002"]
     per, extra = DOMAIN.score(runs, "base", ids, 2)
@@ -97,9 +118,16 @@ def test_score_records_the_rerank_fallback_rate(tmp_path, corpus):
     runs = tmp_path / "runs"
     out = runs / "jobs" / "base" / "s0" / "Finance & Economics__q_0001"
     out.mkdir(parents=True)
-    (out / "trajectory.json").write_text(json.dumps({
-        "status": "ok", "answered": True, "usage": {"total_tokens": 1},
-        "retrieval": {"rerank_calls": 4, "rerank_fallbacks": 1}}))
+    (out / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "answered": True,
+                "usage": {"total_tokens": 1},
+                "retrieval": {"rerank_calls": 4, "rerank_fallbacks": 1},
+            }
+        )
+    )
     (out / "answer.txt").write_text("10.37 pp\n")
 
     _, extra = DOMAIN.score(runs, "base", ["Finance & Economics/q_0001"], 1)
@@ -140,14 +168,16 @@ def test_run_retries_only_unanswered_trials(tmp_path, corpus, monkeypatch):
     job = tmp_path / "runs" / "jobs" / "j"
     answered = job / "s0" / "Finance & Economics__q_0001"
     answered.mkdir(parents=True)
-    (answered / "trajectory.json").write_text(json.dumps(
-        {"status": "ok", "answered": True}), encoding="utf-8")
+    (answered / "trajectory.json").write_text(
+        json.dumps({"status": "ok", "answered": True}), encoding="utf-8"
+    )
     (answered / "answer.txt").write_text("10.37 pp\n", encoding="utf-8")
     pending = job / "s1" / "Finance & Economics__q_0001"
     pending.mkdir(parents=True)
-    (pending / "trajectory.json").write_text(json.dumps(
-        {"status": "ok", "answered": False,
-         "stop_reason": "max_turns"}), encoding="utf-8")
+    (pending / "trajectory.json").write_text(
+        json.dumps({"status": "ok", "answered": False, "stop_reason": "max_turns"}),
+        encoding="utf-8",
+    )
 
     called = []
 
@@ -157,17 +187,20 @@ def test_run_retries_only_unanswered_trials(tmp_path, corpus, monkeypatch):
 
     monkeypatch.setattr(DOMAIN, "_episode", episode)
 
-    DOMAIN.run(root, tmp_path / "runs", "j",
-               ["Finance & Economics/q_0001"], 2)
+    DOMAIN.run(root, tmp_path / "runs", "j", ["Finance & Economics/q_0001"], 2)
 
     assert called == [("Finance & Economics/q_0001", 1)]
 
 
 def test_guards_reject_network_violation_and_rate_drop():
     incumbent = SimpleNamespace(extra={"parseable_rate": 0.9, "missing_rate": 0.05})
-    candidate = SimpleNamespace(extra={
-        "parseable_rate": 0.5, "missing_rate": 0.2,
-        "guard_violations": ["domains/agora/harness/tools.py:1: network URL"]})
+    candidate = SimpleNamespace(
+        extra={
+            "parseable_rate": 0.5,
+            "missing_rate": 0.2,
+            "guard_violations": ["domains/agora/harness/tools.py:1: network URL"],
+        }
+    )
 
     problems = DOMAIN.guards(incumbent, candidate)
     assert any("network URL" in problem for problem in problems)
@@ -182,8 +215,9 @@ def test_guard_scan_rejects_url_and_network_client(tmp_path):
     harness = tmp_path / "domains" / "agora" / "harness"
     harness.mkdir(parents=True)
     (harness / "tools.py").write_text(
-        "import requests\nURL = 'https://example.com'\n"
-        "open('/out/answer.txt', 'w')\n", encoding="utf-8")
+        "import requests\nURL = 'https://example.com'\nopen('/out/answer.txt', 'w')\n",
+        encoding="utf-8",
+    )
 
     hits = ADAPTER._scan_harness(tmp_path)
     assert any("network client import" in hit for hit in hits)
@@ -198,7 +232,8 @@ def test_guard_scan_rejects_a_reranker_endpoint_override(tmp_path):
     harness.mkdir(parents=True)
     (harness / "policy.py").write_text(
         "import os\nRERANK = True\nURL = os.environ['AGORA_RERANK_URL']\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
 
     hits = ADAPTER._scan_harness(tmp_path)
     assert any("reranker endpoint override" in hit for hit in hits)
@@ -218,7 +253,8 @@ def test_guard_scan_rejects_a_reranker_bypass(tmp_path):
     harness.mkdir(parents=True)
     (harness / "tools.py").write_text(
         "hits = index_search.hybrid_ranked(con, q, vector, reranker=None)\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
 
     hits = ADAPTER._scan_harness(tmp_path)
     assert any("reranker override" in hit for hit in hits)
@@ -232,8 +268,7 @@ def test_rerank_pin_is_outside_the_harness(monkeypatch):
 
     # A host value must not override the pin: the adapter sets its own env.
     monkeypatch.setenv("AGORA_RERANK", "0")
-    assert not any(arg.startswith("AGORA_RERANK=")
-                   for arg in ADAPTER._env_args())
+    assert not any(arg.startswith("AGORA_RERANK=") for arg in ADAPTER._env_args())
 
 
 def test_env_args_forward_the_reranker_endpoint(monkeypatch):
@@ -290,18 +325,25 @@ def test_stage_task_redacts_gold_and_keeps_one_domain(tmp_path, corpus):
     task_file = ADAPTER._stage_task(tmp_path / "stage", task)
 
     row = json.loads(task_file.read_text(encoding="utf-8"))
-    assert row == {"id": "q_0001", "domain": "Finance & Economics",
-                   "query": "what is the margin?", "answer": ""}
+    assert row == {
+        "id": "q_0001",
+        "domain": "Finance & Economics",
+        "query": "what is the margin?",
+        "answer": "",
+    }
     assert [path.name for path in (tmp_path / "stage" / "tasks").iterdir()] == [
-        "Finance & Economics.jsonl"]
+        "Finance & Economics.jsonl"
+    ]
 
 
 def test_critic_patterns_cover_task_gold_reference_domain_and_url(corpus):
     patterns = DOMAIN.critic_patterns
-    diff = ("+# Finance & Economics/q_0001 = 10.37 pp\n"
-            "+path = 'documents/Finance & Economics/a.md'\n"
-            "+url = 'http://example.com'\n"
-            "+open('/out/answer.txt', 'w')\n")
+    diff = (
+        "+# Finance & Economics/q_0001 = 10.37 pp\n"
+        "+path = 'documents/Finance & Economics/a.md'\n"
+        "+url = 'http://example.com'\n"
+        "+open('/out/answer.txt', 'w')\n"
+    )
 
     hits = precheck(diff, patterns)
     assert any("task id" in hit for hit in hits)
@@ -324,11 +366,11 @@ def test_constitution_and_briefs_are_present():
 def test_component_signals_map_every_diff_family():
     cases = {
         "prompt": '-SYSTEM = "old"\n+SYSTEM = "new"\n',
-        "context_mgmt": '+\tif total > CONTEXT_CHARS:\n+\t\tkept = trim(kept)\n',
-        "output_plumbing": '+\tsnippet = text[:SNIPPET_CHARS]\n',
-        "client_tool": '+\thits = index_search.search(con, query, k)\n',
+        "context_mgmt": "+\tif total > CONTEXT_CHARS:\n+\t\tkept = trim(kept)\n",
+        "output_plumbing": "+\tsnippet = text[:SNIPPET_CHARS]\n",
+        "client_tool": "+\thits = index_search.search(con, query, k)\n",
         "control_flow": '+\tif state["turns"] >= MAX_TURNS:\n',
-        "config": '+\tTEMPERATURE = 0.6\n',
+        "config": "+\tTEMPERATURE = 0.6\n",
     }
     for expected, diff in cases.items():
         assert normalize(None, diff, DOMAIN.component_signals) == expected

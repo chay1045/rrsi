@@ -34,6 +34,7 @@ Usage:
       --engdesign-open /path/to/EngDesign/EngDesign-Open \
       --out domains/eng/engdesign_bench [--tasks AB_01 XY_01] [--dry-run]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -43,7 +44,9 @@ import shutil
 import sys
 from pathlib import Path
 
-_ASSETS = Path(__file__).resolve().parent   # evaluate_submission.py and run_eval.sh live alongside
+_ASSETS = (
+    Path(__file__).resolve().parent
+)  # evaluate_submission.py and run_eval.sh live alongside
 
 # never copied into the generated task dir at all
 _SKIP_DIRS = {"__pycache__", ".git", ".ipynb_checkpoints"}
@@ -55,10 +58,17 @@ _SKIP_DIRS = {"__pycache__", ".git", ".ipynb_checkpoints"}
 # upstream EngDesign gives it to the model. Withholding it forced the agent to
 # guess field names. The grader/solution/rubric files below stay withheld.
 _WITHHOLD_GLOBS = (
-    "evaluate.py", "run_eval.py",
-    "solution.*", "reference.txt", "references.txt",
-    "rubric.txt", "rubrics.txt", "rubics.txt",
-    "logs", "logs/*", "*.pyc",
+    "evaluate.py",
+    "run_eval.py",
+    "solution.*",
+    "reference.txt",
+    "references.txt",
+    "rubric.txt",
+    "rubrics.txt",
+    "rubics.txt",
+    "logs",
+    "logs/*",
+    "*.pyc",
 )
 
 # Tasks that cannot be graded on a headless host without proprietary software.
@@ -112,9 +122,12 @@ def _domain(task_dir: Path, _allow_sibling: bool = True) -> str:
         if _allow_sibling and "_" in task_dir.name:
             prefix = task_dir.name.rsplit("_", 1)[0]
             for sib in sorted(task_dir.parent.iterdir()):
-                if (sib.is_dir() and sib != task_dir
-                        and sib.name.rsplit("_", 1)[0] == prefix
-                        and (sib / "domain_topic.txt").is_file()):
+                if (
+                    sib.is_dir()
+                    and sib != task_dir
+                    and sib.name.rsplit("_", 1)[0] == prefix
+                    and (sib / "domain_topic.txt").is_file()
+                ):
                     d = _domain(sib, _allow_sibling=False)
                     if d != "EngDesignOpen_Engdesign":
                         return d
@@ -130,7 +143,10 @@ def _domain(task_dir: Path, _allow_sibling: bool = True) -> str:
 
 def _is_withheld(rel: str) -> bool:
     from fnmatch import fnmatch
-    return any(fnmatch(rel, g) or fnmatch(rel.split("/")[0], g) for g in _WITHHOLD_GLOBS)
+
+    return any(
+        fnmatch(rel, g) or fnmatch(rel.split("/")[0], g) for g in _WITHHOLD_GLOBS
+    )
 
 
 def _copy_task_tree(src: Path, dst: Path) -> None:
@@ -160,14 +176,22 @@ def build_one(task_dir: Path, out_root: Path, env_name: str, dry: bool) -> dict:
     domain = _domain(task_dir)
     rel = f"{domain}/{task_id}"
     dst = out_root / "benchmarks" / domain / task_id
-    info = {"task_id": task_id, "domain": domain, "rel": rel,
-            "withheld": [], "agent_files": _agent_visible(task_dir)}
+    info = {
+        "task_id": task_id,
+        "domain": domain,
+        "rel": rel,
+        "withheld": [],
+        "agent_files": _agent_visible(task_dir),
+    }
 
     # what would be withheld (for reporting / the README)
-    info["withheld"] = sorted({
-        r.relative_to(task_dir).as_posix() for r in task_dir.rglob("*")
-        if r.is_file() and _is_withheld(r.relative_to(task_dir).as_posix())
-    })
+    info["withheld"] = sorted(
+        {
+            r.relative_to(task_dir).as_posix()
+            for r in task_dir.rglob("*")
+            if r.is_file() and _is_withheld(r.relative_to(task_dir).as_posix())
+        }
+    )
 
     if dry:
         return info
@@ -178,21 +202,27 @@ def build_one(task_dir: Path, out_root: Path, env_name: str, dry: bool) -> dict:
 
     # surface the task text as Task.md for tooling that reads Task.md/README.md
     # rather than LLM_prompt.txt
-    prompt_txt = (task_dir / "LLM_prompt.txt")
+    prompt_txt = task_dir / "LLM_prompt.txt"
     if prompt_txt.is_file():
-        (dst / "Task.md").write_text(prompt_txt.read_text("utf-8", "ignore"), encoding="utf-8")
+        (dst / "Task.md").write_text(
+            prompt_txt.read_text("utf-8", "ignore"), encoding="utf-8"
+        )
 
     # seed candidate
     sub = dst / "submission"
     sub.mkdir(parents=True, exist_ok=True)
-    (sub / "payload.py").write_text(_SEED_PAYLOAD.format(task_id=task_id), encoding="utf-8")
+    (sub / "payload.py").write_text(
+        _SEED_PAYLOAD.format(task_id=task_id), encoding="utf-8"
+    )
 
     # frontier_eval metadata
     fe = dst / "frontier_eval"
     fe.mkdir(parents=True, exist_ok=True)
     (fe / "candidate_destination.txt").write_text("submission/payload.py\n")
     (fe / "initial_program.txt").write_text("submission/payload.py\n")
-    (fe / "eval_command.txt").write_text("bash frontier_eval/run_eval.sh {python} {benchmark} {candidate}\n")
+    (fe / "eval_command.txt").write_text(
+        "bash frontier_eval/run_eval.sh {python} {benchmark} {candidate}\n"
+    )
     (fe / "eval_cwd.txt").write_text(".\n")
     (fe / "copy_files.txt").write_text("\n".join(_agent_visible(task_dir)) + "\n")
     (fe / "env_name.txt").write_text(env_name + "\n")
@@ -203,8 +233,9 @@ def build_one(task_dir: Path, out_root: Path, env_name: str, dry: bool) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--engdesign-open", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--tasks", nargs="*", default=None)
@@ -218,9 +249,11 @@ def main(argv: list[str]) -> int:
         return 2
     out_root = args.out.expanduser().resolve()
 
-    task_dirs = [d for d in sorted(src_root.iterdir())
-                 if d.is_dir() and not d.name.startswith("__")
-                 and (d / "evaluate.py").is_file()]
+    task_dirs = [
+        d
+        for d in sorted(src_root.iterdir())
+        if d.is_dir() and not d.name.startswith("__") and (d / "evaluate.py").is_file()
+    ]
     if args.tasks:
         want = {t.strip("/") for t in args.tasks}
         task_dirs = [d for d in task_dirs if d.name in want]
@@ -228,8 +261,11 @@ def main(argv: list[str]) -> int:
         print("no matching tasks", file=sys.stderr)
         return 2
 
-    skipped = [{"task_id": d.name, "reason": _SKIP_TASKS[d.name]}
-               for d in task_dirs if d.name in _SKIP_TASKS]
+    skipped = [
+        {"task_id": d.name, "reason": _SKIP_TASKS[d.name]}
+        for d in task_dirs
+        if d.name in _SKIP_TASKS
+    ]
     task_dirs = [d for d in task_dirs if d.name not in _SKIP_TASKS]
     for s in skipped:
         print(f"[skip] {s['task_id']:43s} {s['reason']}")
@@ -239,18 +275,28 @@ def main(argv: list[str]) -> int:
         info = build_one(d, out_root, args.env_name, args.dry_run)
         infos.append(info)
         tag = "[dry]" if args.dry_run else "[ok]"
-        print(f"{tag} {info['rel']:48s} agent_files={info['agent_files']} "
-              f"withheld={len(info['withheld'])}")
+        print(
+            f"{tag} {info['rel']:48s} agent_files={info['agent_files']} "
+            f"withheld={len(info['withheld'])}"
+        )
 
     if not args.dry_run:
         out_root.mkdir(parents=True, exist_ok=True)
         (out_root / "engdesign_manifest.json").write_text(
-            json.dumps({"env_name": args.env_name, "tasks": infos,
-                        "skipped": skipped}, indent=2), encoding="utf-8")
-        print(f"\nwrote {len(infos)} tasks ({len(skipped)} skipped) -> {out_root}/benchmarks/")
+            json.dumps(
+                {"env_name": args.env_name, "tasks": infos, "skipped": skipped},
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print(
+            f"\nwrote {len(infos)} tasks ({len(skipped)} skipped) -> {out_root}/benchmarks/"
+        )
         print(f"manifest -> {out_root}/engdesign_manifest.json")
-        print(f"\nNOTE: the verifiers run under the grading venv .venvs/{args.env_name} "
-              f"(see domains/eng/README.md).")
+        print(
+            f"\nNOTE: the verifiers run under the grading venv .venvs/{args.env_name} "
+            f"(see domains/eng/README.md)."
+        )
     return 0
 
 

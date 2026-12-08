@@ -74,45 +74,67 @@ class History:
         with open(self.path, "a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    def append_candidate(self, t: int, variant: str, edits: list[dict],
-                         outcome: str, delta_S: float | None,
-                         delta_C: float | None, accepted: bool,
-                         S: float | None, C: float | None,
-                         diff: str | None, detail: str = "") -> None:
+    def append_candidate(
+        self,
+        t: int,
+        variant: str,
+        edits: list[dict],
+        outcome: str,
+        delta_S: float | None,
+        delta_C: float | None,
+        accepted: bool,
+        S: float | None,
+        C: float | None,
+        diff: str | None,
+        detail: str = "",
+    ) -> None:
         """Write the per-edit records of one candidate harness H'."""
         for e in edits or [{"id": "C1", "component": None, "hypothesis": None}]:
-            self.append({
-                "t": t, "variant": variant, "edit_id": e.get("id"),
-                "component": e.get("component"),
-                "hypothesis": e.get("hypothesis") or e.get("mechanism"),
-                "targets_mode": e.get("targets_mode"),
-                "predicted_affected": e.get("predicted_affected"),
-                "diff": diff,
-                "delta_S": None if delta_S is None else round(delta_S, 6),
-                "delta_C": None if delta_C is None else round(delta_C, 6),
-                "accepted": bool(accepted),
-                "outcome": outcome,
-                "S": None if S is None else round(S, 6),
-                "C": None if C is None else round(C, 1),
-                "bundle": len(edits or []),
-                "detail": detail[:600] if detail else "",
-            })
+            self.append(
+                {
+                    "t": t,
+                    "variant": variant,
+                    "edit_id": e.get("id"),
+                    "component": e.get("component"),
+                    "hypothesis": e.get("hypothesis") or e.get("mechanism"),
+                    "targets_mode": e.get("targets_mode"),
+                    "predicted_affected": e.get("predicted_affected"),
+                    "diff": diff,
+                    "delta_S": None if delta_S is None else round(delta_S, 6),
+                    "delta_C": None if delta_C is None else round(delta_C, 6),
+                    "accepted": bool(accepted),
+                    "outcome": outcome,
+                    "S": None if S is None else round(S, 6),
+                    "C": None if C is None else round(C, 1),
+                    "bundle": len(edits or []),
+                    "detail": detail[:600] if detail else "",
+                }
+            )
 
     def replace_round(self, t: int, keep=lambda r: False) -> None:
         """Drop the per-edit records of round t (a re-adjudication rewrites
         them); records satisfying `keep` survive."""
-        recs = [r for r in self.records()
-                if not (r.get("t") == t and r.get("edit_id")) or keep(r)]
-        self.path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
+        recs = [
+            r
+            for r in self.records()
+            if not (r.get("t") == t and r.get("edit_id")) or keep(r)
+        ]
+        self.path.write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs)
+        )
 
     def has(self, t: int, variant: str) -> bool:
-        return any(r.get("t") == t and r.get("variant") == variant
-                   for r in self.records())
+        return any(
+            r.get("t") == t and r.get("variant") == variant for r in self.records()
+        )
 
     # ---------------------------------------------------------- summaries --
     def measured(self) -> list[dict]:
-        return [r for r in self.records() if r.get("delta_S") is not None
-                and r.get("component") in K]
+        return [
+            r
+            for r in self.records()
+            if r.get("delta_S") is not None and r.get("component") in K
+        ]
 
     def tried(self) -> set[str]:
         """T_t: components with at least one measured edit."""
@@ -132,9 +154,13 @@ class History:
         for r in self.records():
             if r.get("accepted") and r.get("component") in out:
                 out[r["component"]].append(
-                    {"t": r["t"], "edit_id": r.get("edit_id"),
-                     "hypothesis": r.get("hypothesis"),
-                     "delta_S": r.get("delta_S")})
+                    {
+                        "t": r["t"],
+                        "edit_id": r.get("edit_id"),
+                        "hypothesis": r.get("hypothesis"),
+                        "delta_S": r.get("delta_S"),
+                    }
+                )
         return out
 
     def incumbent_component_counts(self) -> dict[str, int]:
@@ -156,10 +182,15 @@ class History:
         out = []
         for c in sorted(g):
             if g[c] <= 0:
-                out.append({"component": c,
-                            "recent_best_gain": (None if g[c] == -math.inf
-                                                 else round(g[c], 5)),
-                            "accepted_edits_in_incumbent": acc.get(c, [])})
+                out.append(
+                    {
+                        "component": c,
+                        "recent_best_gain": (
+                            None if g[c] == -math.inf else round(g[c], 5)
+                        ),
+                        "accepted_edits_in_incumbent": acc.get(c, []),
+                    }
+                )
         return out
 
     # ------------------------------------------------------- for prompts --
@@ -178,11 +209,23 @@ class History:
             kept.append(r)
             if len(kept) >= n:
                 break
-        keys = ("t", "variant", "edit_id", "component", "hypothesis",
-                "targets_mode", "delta_S", "delta_C", "accepted", "outcome",
-                "bundle", "detail")
-        return [{k: r.get(k) for k in keys if r.get(k) is not None}
-                for r in reversed(kept)]
+        keys = (
+            "t",
+            "variant",
+            "edit_id",
+            "component",
+            "hypothesis",
+            "targets_mode",
+            "delta_S",
+            "delta_C",
+            "accepted",
+            "outcome",
+            "bundle",
+            "detail",
+        )
+        return [
+            {k: r.get(k) for k in keys if r.get(k) is not None} for r in reversed(kept)
+        ]
 
 
 # --------------------------------------------------------------- explore --
@@ -197,15 +240,19 @@ def exploration(t: int, stall: int, tried: set[str], m_draft: int) -> dict:
     """E_t = (sigma_t, U_t, m_draft) plus the text handed to the proposer."""
     untried = [c for c in K if c not in tried]
     if stall and untried:
-        text = (f"STALL: the incumbent has not moved by more than the noise band "
-                f"over the last rounds (sigma_t = 1). {m_draft} candidate slot(s) "
-                f"this round are RESERVED for exploratory edits on components the "
-                f"run has never exercised: {untried}. A variant holding a reserved "
-                f"slot must put at least one edit on one of those components.")
+        text = (
+            f"STALL: the incumbent has not moved by more than the noise band "
+            f"over the last rounds (sigma_t = 1). {m_draft} candidate slot(s) "
+            f"this round are RESERVED for exploratory edits on components the "
+            f"run has never exercised: {untried}. A variant holding a reserved "
+            f"slot must put at least one edit on one of those components."
+        )
     elif untried:
-        text = (f"Components not yet exercised in this run: {untried}. Not "
-                f"mandatory this round (sigma_t = 0), but evidence about them is "
-                f"still missing.")
+        text = (
+            f"Components not yet exercised in this run: {untried}. Not "
+            f"mandatory this round (sigma_t = 0), but evidence about them is "
+            f"still missing."
+        )
     else:
         text = "Every component in K has been exercised at least once."
     return {"sigma": stall, "untried": untried, "m_draft": m_draft, "text": text}

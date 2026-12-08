@@ -37,6 +37,7 @@ Run under the harvey-labs venv:
   GOOGLE_CLOUD_LOCATION=global \
   harvey-labs/.venv/bin/python workspace_judge.py <label> [--judge-model gemini-3.5-flash]
 """
+
 import argparse
 import json
 import os
@@ -46,8 +47,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HARVEY_LAB_ROOT = os.environ.get("HARVEY_LAB_ROOT", "harvey-labs")
 sys.path.insert(0, HARVEY_LAB_ROOT)
 
-from evaluation.judge import Judge            # noqa: E402
-from evaluation.scoring import score_rubric   # noqa: E402
+from evaluation.judge import Judge  # noqa: E402
+from evaluation.scoring import score_rubric  # noqa: E402
 
 
 def main():
@@ -57,7 +58,9 @@ def main():
     ap.add_argument("--parallel", type=int, default=8)
     args = ap.parse_args()
 
-    runs = os.path.join(os.environ.get("RRSI_JOBS_DIR", os.path.join(HERE, "runs")), args.label)
+    runs = os.path.join(
+        os.environ.get("RRSI_JOBS_DIR", os.path.join(HERE, "runs")), args.label
+    )
     judge = Judge(model=args.judge_model)
     names = sorted(os.listdir(runs))
     done = passed_tasks = 0
@@ -75,14 +78,20 @@ def main():
         tj = json.load(open(os.path.join(task_dir, "task.json")))
         criteria = tj.get("criteria") or []
         try:
-            res = score_rubric(criteria, run_dir, judge,
-                               task_desc=tj.get("title", name),
-                               parallel=args.parallel)
+            res = score_rubric(
+                criteria,
+                run_dir,
+                judge,
+                task_desc=tj.get("title", name),
+                parallel=args.parallel,
+            )
             payload = {
                 "task": name,
                 "all_pass": 1 if res.score == 1.0 else 0,
                 "score": res.score,
-                "passed": sum(1 for c in res.criteria_results if c.get("verdict") == "pass"),
+                "passed": sum(
+                    1 for c in res.criteria_results if c.get("verdict") == "pass"
+                ),
                 "total": len(res.criteria_results),
                 "criteria": res.criteria_results,
             }
@@ -92,8 +101,11 @@ def main():
         json.dump(payload, open(sc_path, "w"), indent=1)
         done += 1
         passed_tasks += payload["all_pass"]
-        print(f"[judged] {name}: {payload['passed']}/{payload['total']} "
-              f"all_pass={payload['all_pass']}", flush=True)
+        print(
+            f"[judged] {name}: {payload['passed']}/{payload['total']} "
+            f"all_pass={payload['all_pass']}",
+            flush=True,
+        )
     # aggregate
     aggs = []
     for name in names:
@@ -104,12 +116,14 @@ def main():
     crit_pass = sum(a["passed"] for a in aggs)
     crit_tot = sum(a["total"] for a in aggs)
     summary = {
-        "label": args.label, "judge": args.judge_model,
+        "label": args.label,
+        "judge": args.judge_model,
         "n_judged": n,
         "all_pass_tasks": sum(a["all_pass"] for a in aggs),
         "all_pass_rate": round(sum(a["all_pass"] for a in aggs) / max(1, n), 4),
         "criterion_pass_rate": round(crit_pass / max(1, crit_tot), 4),
-        "criteria_passed": crit_pass, "criteria_total": crit_tot,
+        "criteria_passed": crit_pass,
+        "criteria_total": crit_tot,
     }
     json.dump(summary, open(os.path.join(runs, "SUMMARY.json"), "w"), indent=1)
     print(f"[judge] SUMMARY {json.dumps(summary)}", flush=True)

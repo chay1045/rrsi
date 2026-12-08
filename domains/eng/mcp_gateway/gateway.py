@@ -69,9 +69,13 @@ GATEWAY_PORT = int(os.environ.get("GATEWAY_PORT", "8994"))
 CODE_EXEC_PYTHON = os.environ.get("CODE_EXEC_PYTHON", "/opt/conda/bin/python3")
 CODE_EXEC_TIMEOUT = int(os.environ.get("CODE_EXEC_TIMEOUT", "600"))
 WORKSPACE_BASE = os.path.realpath(
-    os.environ.get("WORKSPACE_BASE",
-                   os.path.join(os.path.dirname(os.path.dirname(
-                       os.path.abspath(__file__))), "workspaces")))
+    os.environ.get(
+        "WORKSPACE_BASE",
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspaces"
+        ),
+    )
+)
 SANDBOX = os.environ.get("ENGD_SANDBOX", "1") not in ("0", "false", "")
 
 MAX_READ_CHARS = 200_000
@@ -103,8 +107,10 @@ def _inside(path: str) -> Path | None:
 
 
 def _denied(path: str) -> str:
-    return (f"Error: path is outside the workspace and cannot be accessed: "
-            f"{path}. Everything this task provides is inside your workspace.")
+    return (
+        f"Error: path is outside the workspace and cannot be accessed: "
+        f"{path}. Everything this task provides is inside your workspace."
+    )
 
 
 # ---------------------------------------------------------------------------- #
@@ -158,7 +164,9 @@ def get_directory_tree(path: str = ".", max_entries: int = 500) -> str:
         for f in sorted(filenames):
             n += 1
             if n > max_entries:
-                lines.append("  " * (depth + 1) + f"[truncated at {max_entries} entries]")
+                lines.append(
+                    "  " * (depth + 1) + f"[truncated at {max_entries} entries]"
+                )
                 return "\n".join(lines)
             lines.append("  " * (depth + 1) + f)
     return "\n".join(lines)
@@ -172,8 +180,11 @@ def search_files(path: str, name_contains: str) -> str:
         return _denied(path)
     if not root.is_dir():
         return f"Error: not a directory: {path}"
-    hits = [str(p) for p in root.rglob("*")
-            if p.is_file() and name_contains.lower() in p.name.lower()]
+    hits = [
+        str(p)
+        for p in root.rglob("*")
+        if p.is_file() and name_contains.lower() in p.name.lower()
+    ]
     return "\n".join(sorted(hits)[:500]) or "(no match)"
 
 
@@ -224,8 +235,7 @@ def read_pdf(path: str, max_pages: int = 100) -> str:
 # ---------------------------------------------------------------------------- #
 # Code execution (jailed)
 # ---------------------------------------------------------------------------- #
-_RO_BINDS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc",
-             "/opt/conda")
+_RO_BINDS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt/conda")
 
 
 def _bwrap_argv(cwd: str) -> list[str]:
@@ -242,14 +252,20 @@ def _bwrap_argv(cwd: str) -> list[str]:
         if os.path.exists(b):
             argv += ["--ro-bind", b, b]
     argv += [
-        "--bind", WORKSPACE_BASE, WORKSPACE_BASE,
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
+        "--bind",
+        WORKSPACE_BASE,
+        WORKSPACE_BASE,
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
         "--unshare-all",
         "--die-with-parent",
         "--new-session",
-        "--chdir", cwd,
+        "--chdir",
+        cwd,
     ]
     return argv
 
@@ -271,14 +287,17 @@ def code_exec(code: str, workdir: str | None = None) -> dict:
     if workdir and cwd_p is None:
         return {"success": False, "output": _denied(workdir)}
     if cwd_p is None or not cwd_p.is_dir():
-        return {"success": False,
-                "output": "Error: `workdir` must be an existing directory "
-                          "inside your workspace."}
+        return {
+            "success": False,
+            "output": "Error: `workdir` must be an existing directory "
+            "inside your workspace.",
+        }
     cwd = str(cwd_p)
 
     env = {
-        "PATH": os.path.dirname(CODE_EXEC_PYTHON) + os.pathsep
-                + "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": os.path.dirname(CODE_EXEC_PYTHON)
+        + os.pathsep
+        + "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": cwd,
         "TMPDIR": "/tmp",
         "LANG": "C.UTF-8",
@@ -286,22 +305,32 @@ def code_exec(code: str, workdir: str | None = None) -> dict:
         "OMP_NUM_THREADS": "2",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    argv = (_bwrap_argv(cwd) if (SANDBOX and shutil.which("bwrap")) else [])
+    argv = _bwrap_argv(cwd) if (SANDBOX and shutil.which("bwrap")) else []
     argv += ["/bin/bash", "-lc", code]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True,
-                              timeout=CODE_EXEC_TIMEOUT, env=env,
-                              cwd=(None if argv[0] == "bwrap" else cwd))
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=CODE_EXEC_TIMEOUT,
+            env=env,
+            cwd=(None if argv[0] == "bwrap" else cwd),
+        )
     except subprocess.TimeoutExpired:
-        return {"success": False,
-                "output": f"Error: timed out after {CODE_EXEC_TIMEOUT}s"}
+        return {
+            "success": False,
+            "output": f"Error: timed out after {CODE_EXEC_TIMEOUT}s",
+        }
     except Exception as e:  # noqa: BLE001
         return {"success": False, "output": f"Error: {e}"}
     out = proc.stdout + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     if len(out) > MAX_READ_CHARS:
         out = out[:MAX_READ_CHARS] + f"\n[output truncated at {MAX_READ_CHARS} chars]"
-    return {"success": proc.returncode == 0, "output": out,
-            "returncode": proc.returncode}
+    return {
+        "success": proc.returncode == 0,
+        "output": out,
+        "returncode": proc.returncode,
+    }
 
 
 if __name__ == "__main__":

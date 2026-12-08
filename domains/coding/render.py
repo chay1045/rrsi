@@ -45,12 +45,14 @@ def _clip(s, n):
 
 def _obs_text(step: dict) -> str:
     obs = step.get("observation") or {}
-    return "\n".join(str(r.get("content")) for r in obs.get("results") or []
-                     if r.get("content"))
+    return "\n".join(
+        str(r.get("content")) for r in obs.get("results") or [] if r.get("content")
+    )
 
 
-def render_steps(steps: list, obs_head=OBS_HEAD, keys_head=KEYSTROKES_HEAD,
-                 asst_head=ASSISTANT_HEAD) -> str:
+def render_steps(
+    steps: list, obs_head=OBS_HEAD, keys_head=KEYSTROKES_HEAD, asst_head=ASSISTANT_HEAD
+) -> str:
     lines, ep = [], 0
     for s in steps:
         src = s.get("source")
@@ -63,8 +65,10 @@ def render_steps(steps: list, obs_head=OBS_HEAD, keys_head=KEYSTROKES_HEAD,
             for tc in s.get("tool_calls") or []:
                 args = tc.get("arguments") or {}
                 keys = args.get("keystrokes", json.dumps(args)[:200])
-                lines.append(f"[step {ep}] KEYSTROKES (duration={args.get('duration')}): "
-                             f"{_clip(keys, keys_head)}")
+                lines.append(
+                    f"[step {ep}] KEYSTROKES (duration={args.get('duration')}): "
+                    f"{_clip(keys, keys_head)}"
+                )
             obs = _obs_text(s)
             if obs:
                 lines.append(f"[step {ep}] TERMINAL: {_clip(obs, obs_head)}")
@@ -73,7 +77,11 @@ def render_steps(steps: list, obs_head=OBS_HEAD, keys_head=KEYSTROKES_HEAD,
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:
         head, tail = int(MAX_CHARS * 0.6), int(MAX_CHARS * 0.4)
-        text = text[:head] + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n" + text[-tail:]
+        text = (
+            text[:head]
+            + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
+            + text[-tail:]
+        )
     return text
 
 
@@ -84,8 +92,10 @@ def render_verifier(trial_dir: Path) -> str:
         try:
             res = json.loads(ctrf.read_text()).get("results") or {}
             summ = res.get("summary") or {}
-            parts.append(f"tests: {summ.get('passed', 0)} passed / "
-                         f"{summ.get('failed', 0)} failed / {summ.get('tests', 0)} total")
+            parts.append(
+                f"tests: {summ.get('passed', 0)} passed / "
+                f"{summ.get('failed', 0)} failed / {summ.get('tests', 0)} total"
+            )
             for t in res.get("tests") or []:
                 line = f"  [{t.get('status')}] {t.get('name')}"
                 msg = t.get("message") or t.get("trace")
@@ -96,7 +106,9 @@ def render_verifier(trial_dir: Path) -> str:
             parts.append("(ctrf.json unreadable)")
     so = trial_dir / "verifier" / "test-stdout.txt"
     if so.exists():
-        parts.append(f"--- test-stdout tail ---\n{so.read_text(errors='replace')[-4000:]}")
+        parts.append(
+            f"--- test-stdout tail ---\n{so.read_text(errors='replace')[-4000:]}"
+        )
     return "\n".join(parts) if parts else "(no verifier output)"
 
 
@@ -107,16 +119,20 @@ def render_full(rec: dict, detail: bool = False) -> str:
     for p, target in ((rj, "result"), (tj, "traj")):
         if p.exists():
             try:
-                (result if target == "result" else traj).update(json.loads(p.read_text()))
+                (result if target == "result" else traj).update(
+                    json.loads(p.read_text())
+                )
             except json.JSONDecodeError:
                 pass
     ar = result.get("agent_result") or {}
     meta = ar.get("metadata") or {}
     vr = (result.get("verifier_result") or {}).get("rewards") or {}
     caps = DETAIL_CAPS if detail else {}
-    kw = {"obs_head": caps.get("obs_head", OBS_HEAD),
-          "keys_head": caps.get("keys_head", KEYSTROKES_HEAD),
-          "asst_head": caps.get("asst_head", ASSISTANT_HEAD)}
+    kw = {
+        "obs_head": caps.get("obs_head", OBS_HEAD),
+        "keys_head": caps.get("keys_head", KEYSTROKES_HEAD),
+        "asst_head": caps.get("asst_head", ASSISTANT_HEAD),
+    }
     exc = result.get("exception_info")
     parts = [
         f"TASK: {result.get('task_name')} | trial: {result.get('trial_name')}",
@@ -124,7 +140,11 @@ def render_full(rec: dict, detail: bool = False) -> str:
         f"summarizations: {meta.get('summarization_count')} | "
         f"input_tokens: {ar.get('n_input_tokens')} | output_tokens: {ar.get('n_output_tokens')}",
         f"EXCEPTION: {_clip(json.dumps(exc), 1500)}" if exc else "",
-        "", "=== TRAJECTORY ===", render_steps(traj.get("steps") or [], **kw),
-        "", "=== VERIFIER (ground truth) ===", render_verifier(trial_dir),
+        "",
+        "=== TRAJECTORY ===",
+        render_steps(traj.get("steps") or [], **kw),
+        "",
+        "=== VERIFIER (ground truth) ===",
+        render_verifier(trial_dir),
     ]
     return "\n".join(p for p in parts if p != "")

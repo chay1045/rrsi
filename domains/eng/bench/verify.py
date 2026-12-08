@@ -73,8 +73,14 @@ def task_dirs() -> dict[str, Path]:
 
 def grade_one(task_dir: Path, payload: Path, timeout: int) -> dict:
     t0 = time.time()
-    verdict = {"combined_score": 0.0, "valid": 0.0, "passed": False,
-               "status": "ok", "error": None, "details": None}
+    verdict = {
+        "combined_score": 0.0,
+        "valid": 0.0,
+        "passed": False,
+        "status": "ok",
+        "error": None,
+        "details": None,
+    }
     with tempfile.TemporaryDirectory(prefix="engd_grade_") as tmp:
         work = Path(tmp) / task_dir.name
         try:
@@ -82,21 +88,29 @@ def grade_one(task_dir: Path, payload: Path, timeout: int) -> dict:
         except Exception as e:  # noqa: BLE001
             verdict.update(status="ERR_COPY", error=repr(e)[:300])
             return verdict
-        dest = work / (work / "frontier_eval" / "candidate_destination.txt").read_text().strip()
+        dest = (
+            work
+            / (work / "frontier_eval" / "candidate_destination.txt").read_text().strip()
+        )
         dest.parent.mkdir(parents=True, exist_ok=True)
         if payload.is_file():
             shutil.copy(payload, dest)
         else:
             dest.write_text("PAYLOAD = {}\n")
-        cmd = ["bash", str(work / "frontier_eval" / "run_eval.sh"),
-               config.GRADING_PYTHON, str(work), str(dest)]
+        cmd = [
+            "bash",
+            str(work / "frontier_eval" / "run_eval.sh"),
+            config.GRADING_PYTHON,
+            str(work),
+            str(dest),
+        ]
         env = {**os.environ, "ENGDESIGN_TASK_TIMEOUT_S": str(max(30, timeout - 30))}
         try:
-            subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=timeout, env=env)
+            subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout, env=env
+            )
         except subprocess.TimeoutExpired:
-            verdict.update(status="ERR_TIMEOUT",
-                           error=f"verifier exceeded {timeout}s")
+            verdict.update(status="ERR_TIMEOUT", error=f"verifier exceeded {timeout}s")
             verdict["wall_s"] = round(time.time() - t0, 1)
             return verdict
         except Exception as e:  # noqa: BLE001
@@ -113,8 +127,10 @@ def grade_one(task_dir: Path, payload: Path, timeout: int) -> dict:
         m = work / "metrics.json"
         if not m.is_file():
             err = work / "eval.stderr.txt"
-            verdict.update(status="ERR_NO_METRICS",
-                           error=(err.read_text()[-400:] if err.is_file() else ""))
+            verdict.update(
+                status="ERR_NO_METRICS",
+                error=(err.read_text()[-400:] if err.is_file() else ""),
+            )
             verdict["wall_s"] = round(time.time() - t0, 1)
             return verdict
         try:
@@ -161,7 +177,7 @@ def main():
         if tid not in tds:
             continue
         if not (tdir / "meta.json").is_file():
-            continue                      # trial never ran; score_job counts it 0
+            continue  # trial never ran; score_job counts it 0
         if (tdir / "verdict.json").is_file() and not a.force:
             continue
         todo.append((tds[tid], tdir))

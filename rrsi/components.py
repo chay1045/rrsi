@@ -41,17 +41,34 @@ from __future__ import annotations
 
 import re
 
-K = ["prompt", "control_flow", "config", "output_plumbing", "context_mgmt",
-     "client_tool", "skill", "memory", "subagent"]
+K = [
+    "prompt",
+    "control_flow",
+    "config",
+    "output_plumbing",
+    "context_mgmt",
+    "client_tool",
+    "skill",
+    "memory",
+    "subagent",
+]
 K_STR = ["client_tool", "skill", "memory", "subagent"]
 
 # Signals shared by every domain (structural substrate names in mechanisms.py).
 GENERIC_SIGNALS = [
-    ("memory",      [r"\bMemory\(", r"\.remember\(", r"\.recall\(", r"_STATE_DIR"]),
-    ("skill",       [r"skills/", r"SkillRegistry", r"skill_use", r"skill_catalog",
-                     r"upload_skills"]),
+    ("memory", [r"\bMemory\(", r"\.remember\(", r"\.recall\(", r"_STATE_DIR"]),
+    (
+        "skill",
+        [
+            r"skills/",
+            r"SkillRegistry",
+            r"skill_use",
+            r"skill_catalog",
+            r"upload_skills",
+        ],
+    ),
     ("client_tool", [r"ToolRegistry", r"register_tool", r"tool_spec", r"CLIENT_TOOLS"]),
-    ("subagent",    [r"\bsubcall\(", r"sub_agent", r"subagent"]),
+    ("subagent", [r"\bsubcall\(", r"sub_agent", r"subagent"]),
 ]
 
 
@@ -61,12 +78,20 @@ _STRING_LINE = re.compile(r'^[+-]\s*(?:[frb]?["\']|""")')
 def text_only(diff: str) -> bool:
     """True when every changed line is a string literal or a comment: a
     model-facing text edit, i.e. `prompt`, whatever words the prose contains."""
-    changed = [l for l in diff.splitlines()
-               if (l.startswith("+") or l.startswith("-"))
-               and not l.startswith("+++") and not l.startswith("---") and l[1:].strip()]
+    changed = [
+        line
+        for line in diff.splitlines()
+        if (line.startswith("+") or line.startswith("-"))
+        and not line.startswith("+++")
+        and not line.startswith("---")
+        and line[1:].strip()
+    ]
     if not changed:
         return False
-    return all(_STRING_LINE.match(l) or l[1:].lstrip().startswith("#") for l in changed)
+    return all(
+        _STRING_LINE.match(line) or line[1:].lstrip().startswith("#")
+        for line in changed
+    )
 
 
 def classify_diff(diff: str, domain_signals: list | None = None) -> str:
@@ -92,8 +117,9 @@ def has_evidence(component: str, diff: str, domain_signals: list | None = None) 
     return False
 
 
-def normalize(declared: str | None, diff: str,
-              domain_signals: list | None = None) -> str:
+def normalize(
+    declared: str | None, diff: str, domain_signals: list | None = None
+) -> str:
     d = (declared or "").strip().lower()
     if d in K and has_evidence(d, diff, domain_signals):
         return d
@@ -104,5 +130,8 @@ def novelty(edit_components: list[str], incumbent_counts: dict) -> int:
     """nu(l'): number of STRUCTURAL components the candidate touches that the
     incumbent has never had an accepted edit on. Only ever tie-breaks a
     candidate inside the noise band (Alg. 2 line 5)."""
-    return sum(1 for c in set(edit_components)
-               if c in K_STR and incumbent_counts.get(c, 0) == 0)
+    return sum(
+        1
+        for c in set(edit_components)
+        if c in K_STR and incumbent_counts.get(c, 0) == 0
+    )

@@ -117,8 +117,14 @@ def load_tasks(manifest: Path) -> list[dict]:
         rel = fr.get("task_rel") or ""
         if not rel or rel.split("/")[0] in EXCLUDED_DOMAINS:
             continue
-        out.append({"id": rel.replace("/", "__"), "rel": rel,
-                    "domain": rel.split("/")[0], "frontier": fr})
+        out.append(
+            {
+                "id": rel.replace("/", "__"),
+                "rel": rel,
+                "domain": rel.split("/")[0],
+                "frontier": fr,
+            }
+        )
     return out
 
 
@@ -126,7 +132,7 @@ def gradeable(froot: Path, t: dict) -> bool:
     """A task whose family venv was never built cannot be graded, so running the
     agent on it would burn a rollout for a number nobody can read. Skipped in
     BOTH arms, which keeps the comparison paired."""
-    env = (t["frontier"].get("env_name") or "frontier-eval-driver")
+    env = t["frontier"].get("env_name") or "frontier-eval-driver"
     return (froot / ".venvs" / env / "bin" / "python").is_file()
 
 
@@ -150,8 +156,12 @@ def build_workspace(froot: Path, t: dict, job: str, trial: int) -> tuple[Path, P
         s = src if rel == "." else src / rel
         d = ws if rel == "." else ws / rel
         if s.is_dir():
-            shutil.copytree(s, d, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns("frontier_eval", "__pycache__"))
+            shutil.copytree(
+                s,
+                d,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("frontier_eval", "__pycache__"),
+            )
         elif s.is_file():
             d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(s, d)
@@ -163,8 +173,9 @@ def build_workspace(froot: Path, t: dict, job: str, trial: int) -> tuple[Path, P
     return ws, cand
 
 
-async def run_trial(froot: Path, t: dict, trial: int, job: str,
-                    sem: asyncio.Semaphore) -> dict:
+async def run_trial(
+    froot: Path, t: dict, trial: int, job: str, sem: asyncio.Semaphore
+) -> dict:
     tid = t["id"]
     out_dir = trial_dir(job, tid, trial)
     async with sem:
@@ -172,32 +183,43 @@ async def run_trial(froot: Path, t: dict, trial: int, job: str,
             return {"id": tid, "trial": trial, "status": "skipped"}
         out_dir.mkdir(parents=True, exist_ok=True)
         ws, cand = build_workspace(froot, t, job, trial)
-        task_md = next((ws / n for n in ("Task.md", "README.md")
-                        if (ws / n).is_file()), ws / "Task.md")
+        task_md = next(
+            (ws / n for n in ("Task.md", "README.md") if (ws / n).is_file()),
+            ws / "Task.md",
+        )
 
-        user_msg = TASK_TEMPLATE.format(workspace=str(ws), task_md=str(task_md),
-                                        candidate_file=str(cand))
+        user_msg = TASK_TEMPLATE.format(
+            workspace=str(ws), task_md=str(task_md), candidate_file=str(cand)
+        )
         eps = config.POLICY_ENDPOINTS
         h = int(hashlib.md5(tid.encode()).hexdigest()[:8], 16)
-        ep = eps[(h + trial) % len(eps)] if eps else {
-            "model": config.ORCHESTRATOR_MODEL, "extra_args": {}}
+        ep = (
+            eps[(h + trial) % len(eps)]
+            if eps
+            else {"model": config.ORCHESTRATOR_MODEL, "extra_args": {}}
+        )
         run_input = AgentRunInput(
             trajectory_id=f"fr-{job}-{tid}-t{trial}",
-            initial_messages=[{"role": "system", "content": SYSTEM_PROMPT},
-                              {"role": "user", "content": user_msg}],
+            initial_messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_msg},
+            ],
             mcp_gateway_url=config.GATEWAY_URL,
             mcp_gateway_auth_token=None,
             orchestrator_model=ep["model"],
-            orchestrator_extra_args={**config.ORCHESTRATOR_EXTRA_ARGS,
-                                     **ep["extra_args"]},
+            orchestrator_extra_args={
+                **config.ORCHESTRATOR_EXTRA_ARGS,
+                **ep["extra_args"],
+            },
             agent_config_values=dict(config.AGENT_CONFIG_VALUES),
         )
         impl = get_agent_impl("react_toolbelt_agent")
         t0 = time.time()
         status, output = "error", None
         try:
-            output = await asyncio.wait_for(impl(run_input),
-                                            timeout=config.TIMEOUT_PER_TASK)
+            output = await asyncio.wait_for(
+                impl(run_input), timeout=config.TIMEOUT_PER_TASK
+            )
             status = str(output.status)
         except asyncio.TimeoutError:
             status = "timeout"
@@ -206,12 +228,20 @@ async def run_trial(froot: Path, t: dict, trial: int, job: str,
             traceback.print_exc()
         wall = time.time() - t0
 
-        meta = {"id": tid, "trial": trial, "status": status, "domain": t["domain"],
-                "wall_s": round(wall, 1), "model": ep["model"]}
+        meta = {
+            "id": tid,
+            "trial": trial,
+            "status": status,
+            "domain": t["domain"],
+            "wall_s": round(wall, 1),
+            "model": ep["model"],
+        }
         if output is not None:
             try:
                 dump = output.model_dump(mode="json")
-                (out_dir / "traj.json").write_text(json.dumps(dump, indent=1, default=str))
+                (out_dir / "traj.json").write_text(
+                    json.dumps(dump, indent=1, default=str)
+                )
                 meta["n_messages"] = len(dump.get("messages") or [])
                 meta["usage"] = dump.get("usage") or {}
             except Exception as e:  # noqa: BLE001
@@ -232,7 +262,10 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
     ap.add_argument("--frontier-root", required=True)
-    ap.add_argument("--manifest", default=os.environ.get("FRONTIER_MANIFEST", "data/frontier_manifest.json"))
+    ap.add_argument(
+        "--manifest",
+        default=os.environ.get("FRONTIER_MANIFEST", "data/frontier_manifest.json"),
+    )
     ap.add_argument("--n", type=int, default=1)
     ap.add_argument("--concurrency", type=int, default=config.MAX_CONCURRENT)
     ap.add_argument("--tasks", default="")
@@ -245,9 +278,12 @@ async def main():
         tasks = [t for t in tasks if t["id"] in want or t["rel"] in want]
     runnable = [t for t in tasks if gradeable(froot, t)]
     skipped = [t["rel"] for t in tasks if t not in runnable]
-    print(f"[frun] job={a.job} {len(runnable)} runnable of {len(tasks)} "
-          f"(EngDesign domain excluded; {len(skipped)} skipped for a missing "
-          f"family venv)", flush=True)
+    print(
+        f"[frun] job={a.job} {len(runnable)} runnable of {len(tasks)} "
+        f"(EngDesign domain excluded; {len(skipped)} skipped for a missing "
+        f"family venv)",
+        flush=True,
+    )
     if skipped:
         print(f"[frun] skipped: {', '.join(sorted(skipped))}", flush=True)
     os.makedirs(config.WORKSPACE_BASE, exist_ok=True)
@@ -255,8 +291,9 @@ async def main():
 
     sem = asyncio.Semaphore(a.concurrency)
     todo = [(t, k) for t in runnable for k in range(a.n)]
-    results = await asyncio.gather(*(run_trial(froot, t, k, a.job, sem)
-                                     for t, k in todo))
+    results = await asyncio.gather(
+        *(run_trial(froot, t, k, a.job, sem) for t, k in todo)
+    )
     by = {}
     for r in results:
         by[r.get("status", "?")] = by.get(r.get("status", "?"), 0) + 1

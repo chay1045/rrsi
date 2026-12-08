@@ -60,8 +60,10 @@ _clients: dict = {}
 _openai_clients: dict = {}
 _clients_lock = threading.Lock()
 _rr = itertools.count()
-_JSON_SUFFIX = ("\n\nOutput ONLY a single valid JSON object. No prose before or "
-                "after, no markdown fences.")
+_JSON_SUFFIX = (
+    "\n\nOutput ONLY a single valid JSON object. No prose before or "
+    "after, no markdown fences."
+)
 
 
 def _provider() -> str:
@@ -78,15 +80,18 @@ def _openai_client():
         api_key = os.environ.get("OPENAI_API_KEY")
     base_url, api_key = (base_url or "").strip(), (api_key or "").strip()
     if not base_url:
-        raise RuntimeError("set RRSI_BASE_URL (or OPENAI_BASE_URL) for "
-                           "RRSI_PROVIDER=openai")
+        raise RuntimeError(
+            "set RRSI_BASE_URL (or OPENAI_BASE_URL) for RRSI_PROVIDER=openai"
+        )
     if not api_key:
-        raise RuntimeError("set RRSI_API_KEY (or OPENAI_API_KEY) for "
-                           "RRSI_PROVIDER=openai")
+        raise RuntimeError(
+            "set RRSI_API_KEY (or OPENAI_API_KEY) for RRSI_PROVIDER=openai"
+        )
     with _clients_lock:
         c = _openai_clients.get(base_url)
         if c is None:
             from openai import OpenAI
+
             c = OpenAI(base_url=base_url, api_key=api_key)
             _openai_clients[base_url] = c
         return c
@@ -94,9 +99,12 @@ def _openai_client():
 
 def _client_for(idx: int):
     from anthropic import AnthropicVertex
+
     if not _PROJECTS:
-        raise RuntimeError("set RRSI_VERTEX_PROJECTS to a comma-separated list of GCP "
-                           "projects with Claude on Vertex AI enabled")
+        raise RuntimeError(
+            "set RRSI_VERTEX_PROJECTS to a comma-separated list of GCP "
+            "projects with Claude on Vertex AI enabled"
+        )
     with _clients_lock:
         c = _clients.get(idx)
         if c is None:
@@ -117,17 +125,23 @@ def extract_json(text: str) -> str:
     if t and t[0] == "{" and not t.endswith("}"):
         end = t.rfind("}")
         if end != -1:
-            t = t[:end + 1]
+            t = t[: end + 1]
     if t and t[0] == "[" and not t.endswith("]"):
         end = t.rfind("]")
         if end != -1:
-            t = t[:end + 1]
+            t = t[: end + 1]
     return t
 
 
-def _openai_generate(mdl: str, prompt: str, sys_prompt: str,
-                     cache_prefix: str | None, max_tokens: int,
-                     max_retries: int, json_only: bool) -> str:
+def _openai_generate(
+    mdl: str,
+    prompt: str,
+    sys_prompt: str,
+    cache_prefix: str | None,
+    max_tokens: int,
+    max_retries: int,
+    json_only: bool,
+) -> str:
     messages = []
     if sys_prompt:
         messages.append({"role": "system", "content": sys_prompt})
@@ -138,31 +152,50 @@ def _openai_generate(mdl: str, prompt: str, sys_prompt: str,
     for attempt in range(max_retries):
         try:
             resp = client.chat.completions.create(
-                model=mdl, max_tokens=max_tokens, messages=messages)
+                model=mdl, max_tokens=max_tokens, messages=messages
+            )
             text = resp.choices[0].message.content or ""
             if text:
                 return extract_json(text) if json_only else text
             last_err = RuntimeError("empty response")
         except Exception as e:  # noqa: BLE001 - retry the same endpoint
             last_err = e
-            time.sleep(min(2 ** attempt, 30))
+            time.sleep(min(2**attempt, 30))
     raise RuntimeError(f"generate failed after {max_retries} tries: {last_err}")
 
 
-def generate(prompt: str, system: str | None = None, max_retries: int = 6,
-             json_only: bool = False, model: str | None = None,
-             max_tokens: int = MAX_TOKENS, cache_prefix: str | None = None) -> str:
+def generate(
+    prompt: str,
+    system: str | None = None,
+    max_retries: int = 6,
+    json_only: bool = False,
+    model: str | None = None,
+    max_tokens: int = MAX_TOKENS,
+    cache_prefix: str | None = None,
+) -> str:
     mdl = model or MODEL
     sys_prompt = (system or "") + (_JSON_SUFFIX if json_only else "")
     if _provider() == "openai":
-        return _openai_generate(mdl, prompt, sys_prompt, cache_prefix,
-                                max_tokens, max_retries, json_only)
+        return _openai_generate(
+            mdl, prompt, sys_prompt, cache_prefix, max_tokens, max_retries, json_only
+        )
     if not _PROJECTS:
-        raise RuntimeError("set RRSI_VERTEX_PROJECTS to a comma-separated list of GCP "
-                           "projects with Claude on Vertex AI enabled")
-    content = ([{"type": "text", "text": cache_prefix,
-                 "cache_control": {"type": "ephemeral"}},
-                {"type": "text", "text": prompt}] if cache_prefix else prompt)
+        raise RuntimeError(
+            "set RRSI_VERTEX_PROJECTS to a comma-separated list of GCP "
+            "projects with Claude on Vertex AI enabled"
+        )
+    content = (
+        [
+            {
+                "type": "text",
+                "text": cache_prefix,
+                "cache_control": {"type": "ephemeral"},
+            },
+            {"type": "text", "text": prompt},
+        ]
+        if cache_prefix
+        else prompt
+    )
     n = len(_PROJECTS)
     start = next(_rr)
     last_err: Exception | None = None
@@ -170,25 +203,30 @@ def generate(prompt: str, system: str | None = None, max_retries: int = 6,
         idx = (start + attempt) % n
         try:
             client = _client_for(idx)
-            kwargs = {"model": mdl, "max_tokens": max_tokens,
-                      "messages": [{"role": "user", "content": content}]}
+            kwargs = {
+                "model": mdl,
+                "max_tokens": max_tokens,
+                "messages": [{"role": "user", "content": content}],
+            }
             if sys_prompt:
                 kwargs["system"] = sys_prompt
             resp = client.messages.create(**kwargs)
-            text = "".join(b.text for b in resp.content
-                           if getattr(b, "type", "") == "text")
+            text = "".join(
+                b.text for b in resp.content if getattr(b, "type", "") == "text"
+            )
             if text:
                 return extract_json(text) if json_only else text
             last_err = RuntimeError("empty response")
         except Exception as e:  # noqa: BLE001 - rotate to the other project
             last_err = e
-            time.sleep(min(2 ** attempt, 30))
+            time.sleep(min(2**attempt, 30))
     raise RuntimeError(f"generate failed after {max_retries} tries: {last_err}")
 
 
 def _main() -> None:
     """CLI smoke check; load .env after import so tests stay hermetic."""
     from .env import load_env
+
     load_env(start=os.path.dirname(os.path.dirname(__file__)))
     model = os.environ.get("RRSI_SEARCH_MODEL") or MODEL
     print(generate("Reply with exactly: OK", max_tokens=16, model=model))

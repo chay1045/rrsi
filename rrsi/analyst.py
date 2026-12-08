@@ -118,31 +118,55 @@ def task_table(domain, traces: dict, per_task: dict) -> str:
     return "\n".join(r for _, r in sorted(rows, key=lambda x: x[0]))
 
 
-def analyze(domain, traces: dict, per_task: dict, round_dir: Path,
-            prior_modes: list | None = None, prior_habits: list | None = None,
-            model: str | None = None) -> dict:
+def analyze(
+    domain,
+    traces: dict,
+    per_task: dict,
+    round_dir: Path,
+    prior_modes: list | None = None,
+    prior_habits: list | None = None,
+    model: str | None = None,
+) -> dict:
     rendered_dir = round_dir / "analysis" / "rendered"
     prepare_rendered(domain, traces, rendered_dir)
     digests_dir = round_dir / "analysis" / "digests"
     digests_dir.mkdir(parents=True, exist_ok=True)
     system = SYSTEM_TMPL.format(domain_brief=domain.briefs["analyst"])
-    context = "\n\n".join([
-        "=== TASK TABLE (one rendered trace per task; lowest scores first) ===",
-        task_table(domain, traces, per_task),
-        "=== PRIOR FAILURE-MODE NAMES (for stable naming) ===",
-        json.dumps([{"mode": m.get("mode"), "description": m.get("description")}
-                    for m in (prior_modes or [])], ensure_ascii=False, indent=1),
-        "=== PRIOR SUCCESS-HABIT NAMES (for stable naming) ===",
-        json.dumps([{"habit": h.get("habit"), "description": h.get("description")}
-                    for h in (prior_habits or [])], ensure_ascii=False, indent=1),
-        "=== TASK ===",
-        "Dispatch digesters, then produce the report. First action:",
-    ])
+    context = "\n\n".join(
+        [
+            "=== TASK TABLE (one rendered trace per task; lowest scores first) ===",
+            task_table(domain, traces, per_task),
+            "=== PRIOR FAILURE-MODE NAMES (for stable naming) ===",
+            json.dumps(
+                [
+                    {"mode": m.get("mode"), "description": m.get("description")}
+                    for m in (prior_modes or [])
+                ],
+                ensure_ascii=False,
+                indent=1,
+            ),
+            "=== PRIOR SUCCESS-HABIT NAMES (for stable naming) ===",
+            json.dumps(
+                [
+                    {"habit": h.get("habit"), "description": h.get("description")}
+                    for h in (prior_habits or [])
+                ],
+                ensure_ascii=False,
+                indent=1,
+            ),
+            "=== TASK ===",
+            "Dispatch digesters, then produce the report. First action:",
+        ]
+    )
     transcript = ""
     n_digests = 0
     for _ in range(MAX_TURNS):
-        prompt = (context + "\n\n=== INTERACTION LOG ===\n" + transcript
-                  + "\nReply with exactly one JSON action object.")
+        prompt = (
+            context
+            + "\n\n=== INTERACTION LOG ===\n"
+            + transcript
+            + "\nReply with exactly one JSON action object."
+        )
         raw = generate(prompt, system=system, json_only=True, model=model)
         try:
             act = json.loads(raw)
@@ -152,13 +176,17 @@ def analyze(domain, traces: dict, per_task: dict, round_dir: Path,
         if isinstance(act, list):
             act = next((x for x in act if isinstance(x, dict)), None)
         if not isinstance(act, dict):
-            transcript += ("\n[you] (non-object)\n[result] ERROR: reply with "
-                           "EXACTLY ONE JSON action object")
+            transcript += (
+                "\n[you] (non-object)\n[result] ERROR: reply with "
+                "EXACTLY ONE JSON action object"
+            )
             continue
         a = act.get("action")
         if a == "report":
-            report = {k: act.get(k) or [] for k in
-                      ("failure_modes", "capability_gaps", "success_habits")}
+            report = {
+                k: act.get(k) or []
+                for k in ("failure_modes", "capability_gaps", "success_habits")
+            }
             report["failure_modes"].sort(key=lambda m: -(m.get("n_tasks") or 0))
             report["n_digests"] = n_digests
             return report
@@ -167,34 +195,55 @@ def analyze(domain, traces: dict, per_task: dict, round_dir: Path,
             for r in reqs:
                 if isinstance(r, dict) and r.get("task_id") is not None:
                     r["task_id"] = str(r["task_id"])
-            valid = [r for r in reqs if isinstance(r, dict) and r.get("task_id") in traces]
+            valid = [
+                r for r in reqs if isinstance(r, dict) and r.get("task_id") in traces
+            ]
             if reqs and not valid:
-                print(f"[analyst] WARNING all {len(reqs)} requests had unknown "
-                      f"task_ids; known ids look like {next(iter(traces))!r}",
-                      flush=True)
+                print(
+                    f"[analyst] WARNING all {len(reqs)} requests had unknown "
+                    f"task_ids; known ids look like {next(iter(traces))!r}",
+                    flush=True,
+                )
 
             def run(r):
-                d = digest_task(rendered_dir, r["task_id"], r.get("lens", "failure"),
-                                domain.briefs["digester"], r.get("questions"),
-                                model=model)
-                (digests_dir / f"{r['task_id']}_{r.get('lens', 'failure')}.json"
-                 ).write_text(json.dumps(d, ensure_ascii=False, indent=1))
+                d = digest_task(
+                    rendered_dir,
+                    r["task_id"],
+                    r.get("lens", "failure"),
+                    domain.briefs["digester"],
+                    r.get("questions"),
+                    model=model,
+                )
+                (
+                    digests_dir / f"{r['task_id']}_{r.get('lens', 'failure')}.json"
+                ).write_text(json.dumps(d, ensure_ascii=False, indent=1))
                 return d
+
             with ThreadPoolExecutor(max_workers=DIGEST_PARALLELISM) as ex:
                 digests = list(ex.map(run, valid))
             n_digests += len(digests)
             result = json.dumps(digests, ensure_ascii=False)
             if len(reqs) - len(valid):
-                result += f"\n[{len(reqs) - len(valid)} requests skipped: unknown task_id]"
-            print(f"[analyst] {len(digests)} digests done (total {n_digests})",
-                  flush=True)
-            transcript += (f"\n[you] digest_many ({len(valid)} requests)\n"
-                           f"[result] {result}")
+                result += (
+                    f"\n[{len(reqs) - len(valid)} requests skipped: unknown task_id]"
+                )
+            print(
+                f"[analyst] {len(digests)} digests done (total {n_digests})", flush=True
+            )
+            transcript += (
+                f"\n[you] digest_many ({len(valid)} requests)\n[result] {result}"
+            )
         else:
-            transcript += (f"\n[you] {json.dumps(act)[:300]}\n"
-                           f"[result] ERROR: unknown action {a}")
-    return {"failure_modes": [], "capability_gaps": [], "success_habits": [],
-            "error": "analyst hit max turns", "n_digests": n_digests}
+            transcript += (
+                f"\n[you] {json.dumps(act)[:300]}\n[result] ERROR: unknown action {a}"
+            )
+    return {
+        "failure_modes": [],
+        "capability_gaps": [],
+        "success_habits": [],
+        "error": "analyst hit max turns",
+        "n_digests": n_digests,
+    }
 
 
 def load_digests(round_dir: Path) -> list:

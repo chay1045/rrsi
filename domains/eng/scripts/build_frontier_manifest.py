@@ -30,6 +30,7 @@ Usage:
       --frontier-root domains/eng/Frontier-Engineering \
       --out domains/eng/data/frontier_manifest.json [--tasks Domain/Task ...]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -39,7 +40,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-_DEFAULT_ENV = "frontier-eval-driver"   # frontier_eval/conf/task/unified.yaml default
+_DEFAULT_ENV = "frontier-eval-driver"  # frontier_eval/conf/task/unified.yaml default
 
 
 def _read(p: Path) -> str:
@@ -50,7 +51,11 @@ def _read(p: Path) -> str:
 
 
 def _read_lines(p: Path) -> list[str]:
-    return [ln.strip() for ln in _read(p).splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    return [
+        ln.strip()
+        for ln in _read(p).splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
 
 
 class EnvResolver:
@@ -70,8 +75,9 @@ class EnvResolver:
             if not lm:
                 continue
             label = lm.group(1).strip()
-            em = (re.search(r"env_name=(\S+)", block)
-                  or re.search(r"python_path=uv-env:(\S+)", block))
+            em = re.search(r"env_name=(\S+)", block) or re.search(
+                r"python_path=uv-env:(\S+)", block
+            )
             env = em.group(1).strip() if em else _DEFAULT_ENV
             if "/" in label:
                 self.exact[label] = env
@@ -94,7 +100,9 @@ class EnvResolver:
 
     def resolve(self, rel: Path) -> tuple[str, str]:
         label = rel.as_posix()
-        task_env = _read(self.froot / "benchmarks" / rel / "frontier_eval" / "env_name.txt")
+        task_env = _read(
+            self.froot / "benchmarks" / rel / "frontier_eval" / "env_name.txt"
+        )
         if task_env:
             return task_env, "task:env_name.txt"
         if label in self.exact:
@@ -111,16 +119,25 @@ class EnvResolver:
 
 def discover_tasks(froot: Path) -> list[Path]:
     """Task roots: the parent of each frontier_eval/ folder that names an eval command."""
-    return [fe.parent for fe in sorted((froot / "benchmarks").rglob("frontier_eval"))
-            if fe.is_dir() and (fe / "eval_command.txt").exists()]
+    return [
+        fe.parent
+        for fe in sorted((froot / "benchmarks").rglob("frontier_eval"))
+        if fe.is_dir() and (fe / "eval_command.txt").exists()
+    ]
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--frontier-root", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--tasks", nargs="*", default=None, help="subset by rel path, e.g. KernelEngineering/MLA")
+    ap.add_argument(
+        "--tasks",
+        nargs="*",
+        default=None,
+        help="subset by rel path, e.g. KernelEngineering/MLA",
+    )
     args = ap.parse_args(argv)
 
     froot = args.frontier_root.expanduser().resolve()
@@ -131,33 +148,44 @@ def main(argv: list[str]) -> int:
     roots = discover_tasks(froot)
     if args.tasks:
         want = {t.strip("/") for t in args.tasks}
-        roots = [r for r in roots if r.relative_to(froot / "benchmarks").as_posix() in want]
+        roots = [
+            r for r in roots if r.relative_to(froot / "benchmarks").as_posix() in want
+        ]
 
     entries = []
     for task_root in roots:
         rel = task_root.relative_to(froot / "benchmarks")
         fe = task_root / "frontier_eval"
         env_name, env_src = resolver.resolve(rel)
-        entries.append({
-            "task_id": re.sub(r"[^0-9A-Za-z_]+", "_", "frontier__" + "__".join(rel.parts)),
-            "domain": rel.parts[0],
-            "frontier": {
-                "task_rel": rel.as_posix(),
-                "candidate_destination": _read(fe / "candidate_destination.txt") or _read(fe / "initial_program.txt"),
-                "eval_command": _read(fe / "eval_command.txt"),
-                "eval_cwd": _read(fe / "eval_cwd.txt") or ".",
-                "env_name": env_name,
-                "env_name_source": env_src,
-                "copy_files": _read_lines(fe / "copy_files.txt"),
-            },
-        })
+        entries.append(
+            {
+                "task_id": re.sub(
+                    r"[^0-9A-Za-z_]+", "_", "frontier__" + "__".join(rel.parts)
+                ),
+                "domain": rel.parts[0],
+                "frontier": {
+                    "task_rel": rel.as_posix(),
+                    "candidate_destination": _read(fe / "candidate_destination.txt")
+                    or _read(fe / "initial_program.txt"),
+                    "eval_command": _read(fe / "eval_command.txt"),
+                    "eval_cwd": _read(fe / "eval_cwd.txt") or ".",
+                    "env_name": env_name,
+                    "env_name_source": env_src,
+                    "copy_files": _read_lines(fe / "copy_files.txt"),
+                },
+            }
+        )
         print(f"[ok] {rel.as_posix():55s} env={env_name} ({env_src})")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    args.out.write_text(
+        json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     envs = Counter(e["frontier"]["env_name"] for e in entries)
-    print(f"\nwrote {len(entries)} tasks -> {args.out}; venvs needed under {froot}/.venvs: "
-          + ", ".join(f"{k} ({v})" for k, v in envs.most_common()))
+    print(
+        f"\nwrote {len(entries)} tasks -> {args.out}; venvs needed under {froot}/.venvs: "
+        + ", ".join(f"{k} ({v})" for k, v in envs.most_common())
+    )
     return 0
 
 

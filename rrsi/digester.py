@@ -48,10 +48,28 @@ DIGEST_MAX_CHARS = 6000
 TOOL_OUT_CAP = 25_000
 BASH_TIMEOUT = 30
 
-ALLOWED_BASH = {"grep", "egrep", "head", "tail", "wc", "cat", "ls", "find",
-                "cut", "sort", "uniq", "awk", "jq", "sed", "tr", "paste"}
-DENY_BASH = re.compile(r"(>>?|`|\$\(|sed\s+[^|]*-i|\brm\b|\bmv\b|\bcp\b|"
-                       r"\btee\b|\btouch\b|\bmkdir\b|\bchmod\b|\bpython)")
+ALLOWED_BASH = {
+    "grep",
+    "egrep",
+    "head",
+    "tail",
+    "wc",
+    "cat",
+    "ls",
+    "find",
+    "cut",
+    "sort",
+    "uniq",
+    "awk",
+    "jq",
+    "sed",
+    "tr",
+    "paste",
+}
+DENY_BASH = re.compile(
+    r"(>>?|`|\$\(|sed\s+[^|]*-i|\brm\b|\bmv\b|\bcp\b|"
+    r"\btee\b|\btouch\b|\bmkdir\b|\bchmod\b|\bpython)"
+)
 
 SCHEMAS = {
     "failure": """{"task_id": "...", "lens": "failure",
@@ -133,7 +151,9 @@ def _read_file(root: Path, rel: str, offset, limit) -> str:
     lines = p.read_text().splitlines()
     lo = max(0, (offset or 1) - 1)
     hi = lo + (limit or 400)
-    body = "\n".join(f"{i+1}: {l}" for i, l in enumerate(lines[lo:hi], start=lo))
+    body = "\n".join(
+        f"{i + 1}: {line}" for i, line in enumerate(lines[lo:hi], start=lo)
+    )
     return body + (f"\n...[file has {len(lines)} lines]" if hi < len(lines) else "")
 
 
@@ -155,15 +175,27 @@ def _grep(root: Path, pattern: str, rel: str, max_hits: int) -> str:
     return "\n".join(out) if out else "(no matches)"
 
 
-def digest_task(traces_dir: Path, task_id: str, lens: str, domain_brief: str,
-                questions: list | None = None, model: str | None = None) -> dict:
+def digest_task(
+    traces_dir: Path,
+    task_id: str,
+    lens: str,
+    domain_brief: str,
+    questions: list | None = None,
+    model: str | None = None,
+) -> dict:
     lens = lens if lens in SCHEMAS else "failure"
     focus = ""
     if questions:
-        focus = "Specific questions from the analyst you MUST answer:\n" + \
-            "\n".join(f"- {q}" for q in questions[:5])
-    system = SYSTEM_TMPL.format(lens=lens, focus=focus, cap=DIGEST_MAX_CHARS,
-                                schema=SCHEMAS[lens], domain_brief=domain_brief)
+        focus = "Specific questions from the analyst you MUST answer:\n" + "\n".join(
+            f"- {q}" for q in questions[:5]
+        )
+    system = SYSTEM_TMPL.format(
+        lens=lens,
+        focus=focus,
+        cap=DIGEST_MAX_CHARS,
+        schema=SCHEMAS[lens],
+        domain_brief=domain_brief,
+    )
     transcript = f"Assigned trace: {task_id}.txt\nFirst action:"
     for _ in range(MAX_TURNS):
         raw = generate(transcript, system=system, json_only=True, model=model)
@@ -175,47 +207,68 @@ def digest_task(traces_dir: Path, task_id: str, lens: str, domain_brief: str,
         if isinstance(act, list):
             act = next((x for x in act if isinstance(x, dict)), None)
         if not isinstance(act, dict):
-            transcript += ("\n[you] (non-object)\n[result] ERROR: reply with "
-                           "EXACTLY ONE JSON action object, not a list or value")
+            transcript += (
+                "\n[you] (non-object)\n[result] ERROR: reply with "
+                "EXACTLY ONE JSON action object, not a list or value"
+            )
             continue
         a = act.get("action")
         if a == "return":
             digest = act.get("digest") or {}
             blob = json.dumps(digest, ensure_ascii=False)
             if len(blob) > DIGEST_MAX_CHARS:
-                transcript += (f"\n[you] return ({len(blob)} chars)\n[result] "
-                               f"ERROR: digest is {len(blob)} chars, cap is "
-                               f"{DIGEST_MAX_CHARS}. Shorten and return again.")
+                transcript += (
+                    f"\n[you] return ({len(blob)} chars)\n[result] "
+                    f"ERROR: digest is {len(blob)} chars, cap is "
+                    f"{DIGEST_MAX_CHARS}. Shorten and return again."
+                )
                 continue
             digest.setdefault("task_id", task_id)
             digest.setdefault("lens", lens)
             return digest
         try:
             if a == "read_file":
-                result = _read_file(traces_dir, act["path"], act.get("offset"),
-                                    act.get("limit"))
+                result = _read_file(
+                    traces_dir, act["path"], act.get("offset"), act.get("limit")
+                )
             elif a == "glob":
-                result = "\n".join(sorted(
-                    p.name for p in traces_dir.glob(act.get("pattern", "*"))))
+                result = "\n".join(
+                    sorted(p.name for p in traces_dir.glob(act.get("pattern", "*")))
+                )
             elif a == "grep":
-                result = _grep(traces_dir, act.get("pattern", ""),
-                               act.get("path", ""), int(act.get("max_hits", 40)))
+                result = _grep(
+                    traces_dir,
+                    act.get("pattern", ""),
+                    act.get("path", ""),
+                    int(act.get("max_hits", 40)),
+                )
             elif a == "bash":
                 cmd = act.get("cmd", "")
                 if not _bash_ok(cmd):
-                    result = ("ERROR: command rejected (read-only shell; allowed: "
-                              "grep/head/tail/awk/jq/sed/wc/cat/ls/find/cut/sort/"
-                              "uniq/tr; no redirection)")
+                    result = (
+                        "ERROR: command rejected (read-only shell; allowed: "
+                        "grep/head/tail/awk/jq/sed/wc/cat/ls/find/cut/sort/"
+                        "uniq/tr; no redirection)"
+                    )
                 else:
-                    r = subprocess.run(cmd, shell=True, cwd=traces_dir,
-                                       capture_output=True, text=True,
-                                       timeout=BASH_TIMEOUT)
+                    r = subprocess.run(
+                        cmd,
+                        shell=True,
+                        cwd=traces_dir,
+                        capture_output=True,
+                        text=True,
+                        timeout=BASH_TIMEOUT,
+                    )
                     result = (r.stdout or "") + (r.stderr or "")
             else:
                 result = f"ERROR: unknown action {a}"
         except Exception as e:  # noqa: BLE001
             result = f"ERROR: {e}"
-        transcript += (f"\n[you] {json.dumps(act)[:600]}\n"
-                       f"[result] {str(result)[:TOOL_OUT_CAP]}")
-    return {"task_id": task_id, "lens": lens,
-            "error": "digester hit max turns without returning"}
+        transcript += (
+            f"\n[you] {json.dumps(act)[:600]}\n[result] {str(result)[:TOOL_OUT_CAP]}"
+        )
+    return {
+        "task_id": task_id,
+        "lens": lens,
+        "error": "digester hit max turns without returning",
+    }

@@ -54,24 +54,36 @@ DOMAINS = ROOT / "domains"
 
 class Domain:
     name: str = "base"
-    harness_path: str = "harness"        # relative to domains/<name>/
-    root: Path                            # domains/<name> in the MAIN checkout
+    harness_path: str = "harness"  # relative to domains/<name>/
+    root: Path  # domains/<name> in the MAIN checkout
 
     # ---- task sets ---------------------------------------------------------
-    def evolve_ids(self) -> list[str]: raise NotImplementedError
-    def heldout_ids(self) -> list[str]: return []
+    def evolve_ids(self) -> list[str]:
+        raise NotImplementedError
+
+    def heldout_ids(self) -> list[str]:
+        return []
+
     def smoke_ids(self, incumbent_per_task: dict | None = None) -> list[str]:
         raise NotImplementedError
 
     # ---- Evaluate ----------------------------------------------------------
-    def run(self, root: Path, runs_dir: Path, job: str, ids: list[str], k: int,
-            log_prefix: str = "") -> None:
+    def run(
+        self,
+        root: Path,
+        runs_dir: Path,
+        job: str,
+        ids: list[str],
+        k: int,
+        log_prefix: str = "",
+    ) -> None:
         """Run the harness checked out under `root` (a worktree) on `ids`
         with k trials, writing to runs_dir/jobs/<job>. Must be resume-safe."""
         raise NotImplementedError
 
-    def score(self, runs_dir: Path, job: str, ids: list[str], k: int
-              ) -> tuple[dict, dict]:
+    def score(
+        self, runs_dir: Path, job: str, ids: list[str], k: int
+    ) -> tuple[dict, dict]:
         """-> ({task_id: TaskResult}, extra aggregates)."""
         raise NotImplementedError
 
@@ -94,13 +106,14 @@ class Domain:
         raise NotImplementedError
 
     # ---- gates and texts -----------------------------------------------------
-    def smoke(self, root: Path, runs_dir: Path, job: str, ids: list[str]
-              ) -> tuple[bool, dict]:
+    def smoke(
+        self, root: Path, runs_dir: Path, job: str, ids: list[str]
+    ) -> tuple[bool, dict]:
         raise NotImplementedError
 
     critic_patterns: list = []
     component_signals: list = []
-    briefs: dict = {}                    # analyst / digester / proposer / critic
+    briefs: dict = {}  # analyst / digester / proposer / critic
     source_exts: set = {".py", ".txt", ".md", ".json"}
 
     def harness_dir(self, root: Path) -> Path:

@@ -79,8 +79,9 @@ import score as S  # noqa: E402
 
 def _axis_values(job: str, tid: str, n: int, axis: str) -> list[float]:
     recs = [r for r in S.trial_records(job, tid) if r.get("graded")]
-    vals = [(r["score"] if axis == "score" else (1.0 if r["passed"] else 0.0))
-            for r in recs][:n]
+    vals = [
+        (r["score"] if axis == "score" else (1.0 if r["passed"] else 0.0)) for r in recs
+    ][:n]
     return vals + [0.0] * max(0, n - len(vals))
 
 
@@ -96,7 +97,7 @@ def half_split_null(job: str, ids: list[str], n: int, axis: str) -> dict:
     d = []
     for tid in ids:
         v = _axis_values(job, tid, n, axis)
-        a, b = v[:half], v[half:half * 2]
+        a, b = v[:half], v[half : half * 2]
         if not a or not b:
             continue
         d.append(st.mean(a) - st.mean(b))
@@ -108,15 +109,23 @@ def half_split_null(job: str, ids: list[str], n: int, axis: str) -> dict:
     def q(f):
         return absd[min(len(absd) - 1, int(f * len(absd)))]
 
-    return {"axis": axis, "n": len(d), "delta": round(st.mean(d), 5),
-            "se": round(se, 5), "t": round(st.mean(d) / se, 3) if se else 0.0,
-            "half_trials_each": half,
-            "abs_move_p90": round(q(0.90), 4), "abs_move_p95": round(q(0.95), 4),
-            "abs_move_p99": round(q(0.99), 4), "abs_move_max": round(absd[-1], 4)}
+    return {
+        "axis": axis,
+        "n": len(d),
+        "delta": round(st.mean(d), 5),
+        "se": round(se, 5),
+        "t": round(st.mean(d) / se, 3) if se else 0.0,
+        "half_trials_each": half,
+        "abs_move_p90": round(q(0.90), 4),
+        "abs_move_p95": round(q(0.95), 4),
+        "abs_move_p99": round(q(0.99), 4),
+        "abs_move_max": round(absd[-1], 4),
+    }
 
 
-def pass_count_null(job: str, ids: list[str], n: int, reps: int = 2000,
-                    seed: int = 7) -> dict:
+def pass_count_null(
+    job: str, ids: list[str], n: int, reps: int = 2000, seed: int = 7
+) -> dict:
     """How far the TOTAL pass count of an unchanged harness wanders.
 
     The correctness floor is stated in passes, so it needs the spread of the
@@ -138,12 +147,17 @@ def pass_count_null(job: str, ids: list[str], n: int, reps: int = 2000,
     def q(f):
         return diffs[min(len(diffs) - 1, int(f * len(diffs)))]
 
-    return {"sd": round(st.stdev(diffs), 2), "p05": round(q(0.05), 1),
-            "p01": round(q(0.01), 1), "reps": reps}
+    return {
+        "sd": round(st.stdev(diffs), 2),
+        "p05": round(q(0.05), 1),
+        "p01": round(q(0.01), 1),
+        "reps": reps,
+    }
 
 
-def null_hard_drops(per: dict, n: int, hard_drop: float,
-                    reps: int = 400, seed: int = 11) -> dict:
+def null_hard_drops(
+    per: dict, n: int, hard_drop: float, reps: int = 400, seed: int = 11
+) -> dict:
     """Distribution of hard DROPS, big GAINS, and their NET, when nothing changed.
 
     Why the NET matters and counting drops alone does not: with few trials the
@@ -175,12 +189,17 @@ def null_hard_drops(per: dict, n: int, hard_drop: float,
     def q(arr, f):
         return arr[min(len(arr) - 1, int(f * len(arr)))]
 
-    return {"drops_mean": round(st.mean(drops), 1),
-            "drops_p95": q(drops, 0.95), "drops_p99": q(drops, 0.99),
-            "gains_mean": round(st.mean(gains), 1),
-            "net_mean": round(st.mean(nets), 1),
-            "net_p95": q(nets, 0.95), "net_p99": q(nets, 0.99),
-            "reps": reps, "hard_drop_delta": hard_drop}
+    return {
+        "drops_mean": round(st.mean(drops), 1),
+        "drops_p95": q(drops, 0.95),
+        "drops_p99": q(drops, 0.99),
+        "gains_mean": round(st.mean(gains), 1),
+        "net_mean": round(st.mean(nets), 1),
+        "net_p95": q(nets, 0.95),
+        "net_p99": q(nets, 0.99),
+        "reps": reps,
+        "hard_drop_delta": hard_drop,
+    }
 
 
 def main():
@@ -188,8 +207,11 @@ def main():
     ap.add_argument("--job", required=True)
     ap.add_argument("--set", default="evolve")
     ap.add_argument("--n", type=int, default=config.N_ATTEMPTS)
-    ap.add_argument("--write", action="store_true",
-                    help="write data/metric.json (otherwise report only)")
+    ap.add_argument(
+        "--write",
+        action="store_true",
+        help="write data/metric.json (otherwise report only)",
+    )
     args = ap.parse_args()
 
     ids = S.task_ids(args.set)
@@ -228,7 +250,9 @@ def main():
     max_net = max(1, nhd["net_p99"])
 
     out = {
-        "source_job": args.job, "set": args.set, "n_attempts": args.n,
+        "source_job": args.job,
+        "set": args.set,
+        "n_attempts": args.n,
         "n_tasks": n_tasks,
         "missing_trials": res["missing_trials"],
         "mean_score": round(res["mean_score"], 4),
@@ -240,17 +264,20 @@ def main():
         "score_always": round(always_s / n_tasks, 4) if n_tasks else 0,
         "score_never": round(never_s / n_tasks, 4) if n_tasks else 0,
         "score_movable_fraction": round((n_tasks - always_s - never_s) / n_tasks, 4)
-                                  if n_tasks else 0,
+        if n_tasks
+        else 0,
         "pass_always": round(always_p / n_tasks, 4) if n_tasks else 0,
         "pass_never": round(never_p / n_tasks, 4) if n_tasks else 0,
         "pass_movable_fraction": round((n_tasks - always_p - never_p) / n_tasks, 4)
-                                 if n_tasks else 0,
+        if n_tasks
+        else 0,
         "median_within_task_sd": round(sd_trial, 4),
         # noise
         "null_paired_score": null_score,
         "null_paired_se": null_score.get("se"),
-        "detectable_delta_at_t2": (round(2 * null_score["se"], 5)
-                                   if null_score.get("se") else None),
+        "detectable_delta_at_t2": (
+            round(2 * null_score["se"], 5) if null_score.get("se") else None
+        ),
         "null_paired_pass": null_pass,
         "null_pass_count": pcn,
         # The pass-count floor: how far below the best-ever pass count a
@@ -264,25 +291,38 @@ def main():
         "_max_net_hard_drops_note": (
             f"measured null net p99 = {nhd['net_p99']}, floored to {max_net}; "
             "the resampling null draws only from observed trial values and so "
-            "understates the true spread"),
+            "understates the true spread"
+        ),
         "max_hard_drops": max(2, nhd["drops_p99"]),
     }
     print(json.dumps(out, indent=1))
 
     if null_score.get("se"):
-        print(f"\n[calibrate] a t=2.0 accept needs delta >= "
-              f"{2 * null_score['se']:.4f} combined_score "
-              f"({2 * null_score['se'] * 100:.2f}pp)", flush=True)
-    print(f"[calibrate] pass-count null: sd {pcn['sd']}, p01 {pcn['p01']} "
-          f"-> noise_band_passes = {out['noise_band_passes']}", flush=True)
-    print(f"[calibrate] null drops mean {nhd['drops_mean']} p99 {nhd['drops_p99']} | "
-          f"gains mean {nhd['gains_mean']} | NET p99 {nhd['net_p99']} "
-          f"-> max_net_hard_drops = {max_net} (floored)", flush=True)
+        print(
+            f"\n[calibrate] a t=2.0 accept needs delta >= "
+            f"{2 * null_score['se']:.4f} combined_score "
+            f"({2 * null_score['se'] * 100:.2f}pp)",
+            flush=True,
+        )
+    print(
+        f"[calibrate] pass-count null: sd {pcn['sd']}, p01 {pcn['p01']} "
+        f"-> noise_band_passes = {out['noise_band_passes']}",
+        flush=True,
+    )
+    print(
+        f"[calibrate] null drops mean {nhd['drops_mean']} p99 {nhd['drops_p99']} | "
+        f"gains mean {nhd['gains_mean']} | NET p99 {nhd['net_p99']} "
+        f"-> max_net_hard_drops = {max_net} (floored)",
+        flush=True,
+    )
     if out["score_movable_fraction"] < 0.5:
-        print(f"[calibrate] WARNING only {out['score_movable_fraction']:.0%} of "
-              f"tasks can move on the continuous axis "
-              f"({out['score_never']:.0%} never, {out['score_always']:.0%} "
-              f"always) -- limited room for a scaffold effect", flush=True)
+        print(
+            f"[calibrate] WARNING only {out['score_movable_fraction']:.0%} of "
+            f"tasks can move on the continuous axis "
+            f"({out['score_never']:.0%} never, {out['score_always']:.0%} "
+            f"always) -- limited room for a scaffold effect",
+            flush=True,
+        )
 
     if args.write:
         (ROOT / "data" / "metric.json").write_text(json.dumps(out, indent=1))

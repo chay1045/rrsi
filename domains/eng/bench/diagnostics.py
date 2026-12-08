@@ -55,8 +55,7 @@ import config  # noqa: E402
 
 JOBS = Path(config.RUNS) / "jobs"
 
-_MALFORMED = re.compile(r"validation|literal|PAYLOAD|schema|pydantic|field",
-                        re.I)
+_MALFORMED = re.compile(r"validation|literal|PAYLOAD|schema|pydantic|field", re.I)
 
 
 def _tool_calls(traj: dict):
@@ -85,9 +84,11 @@ def trial_stats(traj: dict, meta: dict | None = None) -> dict:
     for m in msgs:
         if m.get("role") == "tool" and m.get("name") == "code_exec":
             c = m.get("content")
-            if isinstance(c, str) and ("'success': False" in c
-                                       or '"success": false' in c.lower()
-                                       or "Traceback" in c):
+            if isinstance(c, str) and (
+                "'success': False" in c
+                or '"success": false' in c.lower()
+                or "Traceback" in c
+            ):
                 n_failed += 1
     counts: dict[str, int] = {}
     for n in names:
@@ -150,24 +151,34 @@ def analyse(job: str, ids: list[str] | None = None) -> dict:
         "n_trials": n,
         "mean_steps": mean("n_steps"),
         "mean_code_exec": mean("n_code_exec"),
-        "code_exec_error_rate": (round(sum(r["n_code_exec_failed"] for r in rows)
-                                       / max(1, sum(r["n_code_exec"] for r in rows)), 4)),
+        "code_exec_error_rate": (
+            round(
+                sum(r["n_code_exec_failed"] for r in rows)
+                / max(1, sum(r["n_code_exec"] for r in rows)),
+                4,
+            )
+        ),
         "mean_payload_writes": mean("n_payload_writes"),
         "payload_readback_rate": rate(lambda r: r["n_payload_readbacks"] > 0),
         "no_payload_rate": rate(lambda r: r["no_payload"]),
         # The loss decomposition: these three partition every non-pass and want
         # opposite mechanisms (see evolve/trace_render.render_grading).
         "malformed_rate": rate(lambda r: r["malformed"] and not r["no_payload"]),
-        "invalid_rate": rate(lambda r: (not r["malformed"]) and (not r["no_payload"])
-                             and r["valid"] < 1.0),
+        "invalid_rate": rate(
+            lambda r: (
+                (not r["malformed"]) and (not r["no_payload"]) and r["valid"] < 1.0
+            )
+        ),
         "under_target_rate": rate(lambda r: r["valid"] >= 1.0 and not r["passed"]),
         "pass_rate": rate(lambda r: r["passed"]),
         "mean_score": mean("score"),
         "mean_tokens": mean("total_tokens", None),
         "mean_wall_s": mean("wall_s", None),
         "timeout_rate": rate(lambda r: r.get("status") == "timeout"),
-        "tool_calls_per_run": {k: round(v / n, 3) for k, v in
-                               sorted(tool_totals.items(), key=lambda kv: -kv[1])},
+        "tool_calls_per_run": {
+            k: round(v / n, 3)
+            for k, v in sorted(tool_totals.items(), key=lambda kv: -kv[1])
+        },
     }
 
 

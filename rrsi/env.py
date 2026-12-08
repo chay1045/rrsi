@@ -77,7 +77,7 @@ def _value(raw: str) -> str:
     # An inline comment starts at whitespace followed by '#'.
     comment = re.search(r"\s+#", raw)
     if comment:
-        raw = raw[:comment.start()].rstrip()
+        raw = raw[: comment.start()].rstrip()
     return raw
 
 
@@ -89,7 +89,7 @@ def parse_env(text: str) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
-            line = line[len("export "):].lstrip()
+            line = line[len("export ") :].lstrip()
         if "=" not in line:
             raise ValueError(f"line {lineno}: expected KEY=VALUE")
         key, raw = line.split("=", 1)
@@ -100,10 +100,12 @@ def parse_env(text: str) -> dict[str, str]:
     return values
 
 
-def load_env(path: str | os.PathLike | None = None,
-             start: str | os.PathLike | None = None,
-             override: bool = False,
-             environ: MutableMapping[str, str] | None = None) -> list[str]:
+def load_env(
+    path: str | os.PathLike | None = None,
+    start: str | os.PathLike | None = None,
+    override: bool = False,
+    environ: MutableMapping[str, str] | None = None,
+) -> list[str]:
     """Load a ``.env`` file and return the names actually set.
 
     ``environ`` is injectable for tests. Values already present in the

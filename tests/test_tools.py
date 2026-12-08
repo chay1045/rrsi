@@ -44,12 +44,20 @@ def _context(tmp_path: Path, rows: int = 10) -> tools.Context:
             "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
             " line_end, heading_path, text, cjk, sheet, row, row_end)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
-            (index, "Test Domain", f"doc{index}.md", index, index,
-             f"Heading {index}", f"snippet {index}", ""))
+            (
+                index,
+                "Test Domain",
+                f"doc{index}.md",
+                index,
+                index,
+                f"Heading {index}",
+                f"snippet {index}",
+                "",
+            ),
+        )
     con.commit()
     con.close()
-    return tools.Context(domain="Test Domain", data_dir=tmp_path,
-                         index_dir=index_dir)
+    return tools.Context(domain="Test Domain", data_dir=tmp_path, index_dir=index_dir)
 
 
 def _legacy_context(tmp_path: Path) -> tools.Context:
@@ -61,11 +69,11 @@ def _legacy_context(tmp_path: Path) -> tools.Context:
     con.execute(
         "INSERT INTO chunks (chunk_id, domain, doc_path, line_start, line_end,"
         " heading_path, text, cjk) VALUES (1, 'Test Domain', 'doc1.md', 1, 1,"
-        " 'Heading 1', 'snippet 1', '')")
+        " 'Heading 1', 'snippet 1', '')"
+    )
     con.commit()
     con.close()
-    return tools.Context(domain="Test Domain", data_dir=tmp_path,
-                         index_dir=index_dir)
+    return tools.Context(domain="Test Domain", data_dir=tmp_path, index_dir=index_dir)
 
 
 def _workbook(path: Path) -> Path:
@@ -73,9 +81,14 @@ def _workbook(path: Path) -> Path:
     wb = openpyxl.Workbook()
     data = wb.active
     data.title = "Data"
-    for row in (("Title",), ("Unit",), ("Country", 2019, 2020),
-                (None, "First quarter", None),
-                ("France", 1.2, 1.3), ("Germany", 0.4, 0.5)):
+    for row in (
+        ("Title",),
+        ("Unit",),
+        ("Country", 2019, 2020),
+        (None, "First quarter", None),
+        ("France", 1.2, 1.3),
+        ("Germany", 0.4, 0.5),
+    ):
         data.append(row)
     wb.save(path)
     return path
@@ -87,9 +100,11 @@ def _table_context(tmp_path: Path) -> tools.Context:
     docs.mkdir(parents=True)
     _workbook(docs / "t.xlsx")
     (docs / "t.csv").write_text(
-        'year,note\n2024,"line one\nline two"\n2025,plain\n', encoding="utf-8")
-    return tools.Context(domain="Test Domain", data_dir=tmp_path,
-                         index_dir=tmp_path / "index")
+        'year,note\n2024,"line one\nline two"\n2025,plain\n', encoding="utf-8"
+    )
+    return tools.Context(
+        domain="Test Domain", data_dir=tmp_path, index_dir=tmp_path / "index"
+    )
 
 
 @pytest.fixture
@@ -100,7 +115,9 @@ def indexed(tmp_path, monkeypatch):
     def fake_hybrid(con, query, k, **kwargs):
         rows = con.execute(
             "SELECT doc_path, line_start, line_end FROM chunks"
-            " ORDER BY chunk_id LIMIT ?", (k,)).fetchall()
+            " ORDER BY chunk_id LIMIT ?",
+            (k,),
+        ).fetchall()
         return [(*row, None) for row in rows]
 
     monkeypatch.setattr(tools.index_search, "hybrid_search_ranked", fake_hybrid)
@@ -127,8 +144,7 @@ def test_omitted_k_uses_the_default(indexed, monkeypatch):
     assert seen == [policy.K]
 
 
-@pytest.mark.parametrize("requested, effective",
-                         [(99, policy.MAX_K), (0, 1), (-3, 1)])
+@pytest.mark.parametrize("requested, effective", [(99, policy.MAX_K), (0, 1), (-3, 1)])
 def test_k_is_clamped(indexed, monkeypatch, requested, effective):
     seen: list[int] = []
 
@@ -142,27 +158,41 @@ def test_k_is_clamped(indexed, monkeypatch, requested, effective):
 
 
 def test_missing_index_names_the_build_command(tmp_path):
-    ctx = tools.Context(domain="Test Domain", data_dir=tmp_path,
-                        index_dir=tmp_path / "missing")
+    ctx = tools.Context(
+        domain="Test Domain", data_dir=tmp_path, index_dir=tmp_path / "missing"
+    )
     with pytest.raises(FileNotFoundError, match="run index/build.py"):
         tools.search_docs("q", ctx=ctx)
 
 
 def test_graph_passes_the_requested_depth_to_search_docs(indexed):
     def call(name, args, call_id):
-        return {"role": "assistant", "content": None, "tool_calls": [{
-            "id": call_id, "type": "function",
-            "function": {"name": name, "arguments": json.dumps(args)}}]}
+        return {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+            ],
+        }
 
-    replies = iter([call("search_docs", {"query": "q", "k": 10}, "c1"),
-                    call("answer", {"value": "done"}, "c2")])
+    replies = iter(
+        [
+            call("search_docs", {"query": "q", "k": 10}, "c1"),
+            call("answer", {"value": "done"}, "c2"),
+        ]
+    )
 
     def client(messages, specs, force=None):
         return dict(next(replies))
 
     state = graph.run("q", client, indexed)
-    result = next(message["content"] for message in state["messages"]
-                  if message["role"] == "tool")
+    result = next(
+        message["content"] for message in state["messages"] if message["role"] == "tool"
+    )
     assert result.startswith("[1] ")
     assert "\n\n[10] " in result
     assert state["answer"] == "done"
@@ -183,7 +213,8 @@ def test_search_output_stays_within_the_snippet_budget(indexed, monkeypatch):
     try:
         con.execute(
             "UPDATE chunks SET heading_path = ?, text = ? WHERE chunk_id = 1",
-            ("H" * 200, "x" * (10 * policy.SNIPPET_CHARS)))
+            ("H" * 200, "x" * (10 * policy.SNIPPET_CHARS)),
+        )
         con.commit()
     finally:
         con.close()
@@ -198,8 +229,9 @@ def test_search_output_stays_within_the_snippet_budget(indexed, monkeypatch):
 
 
 def test_search_spec_states_the_default_and_maximum():
-    spec = next(item for item in tools.SPECS
-                if item["function"]["name"] == "search_docs")
+    spec = next(
+        item for item in tools.SPECS if item["function"]["name"] == "search_docs"
+    )
     prop = spec["function"]["parameters"]["properties"]["k"]
     assert prop["minimum"] == 1
     assert prop["maximum"] == policy.MAX_K
@@ -208,8 +240,9 @@ def test_search_spec_states_the_default_and_maximum():
 
 
 def test_search_spec_describes_diversity_and_confidence():
-    spec = next(item for item in tools.SPECS
-                if item["function"]["name"] == "search_docs")
+    spec = next(
+        item for item in tools.SPECS if item["function"]["name"] == "search_docs"
+    )
     description = spec["function"]["description"].lower()
     assert "two chunks per document" in description
     assert "high/low" in description
@@ -223,17 +256,40 @@ def test_search_docs_cites_sheet_and_row(tmp_path, monkeypatch):
             "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
             " line_end, heading_path, text, cjk, sheet, row, row_end)"
             " VALUES (?, 'Test Domain', ?, ?, ?, ?, ?, '', ?, ?, ?)",
-            [(1, "documents/Test Domain/t.xlsx", 1, 2, "t > Data",
-              "Country: France | 2019 First quarter: 1.2", "Data", 5, 6),
-             (2, "documents/Test Domain/t.csv", 2, 2, "t",
-              "A: 2024 | B: line one line two", None, 2, 2)])
+            [
+                (
+                    1,
+                    "documents/Test Domain/t.xlsx",
+                    1,
+                    2,
+                    "t > Data",
+                    "Country: France | 2019 First quarter: 1.2",
+                    "Data",
+                    5,
+                    6,
+                ),
+                (
+                    2,
+                    "documents/Test Domain/t.csv",
+                    2,
+                    2,
+                    "t",
+                    "A: 2024 | B: line one line two",
+                    None,
+                    2,
+                    2,
+                ),
+            ],
+        )
         con.commit()
     finally:
         con.close()
 
     def fake_hybrid(con, query, k, **kwargs):
-        return [("documents/Test Domain/t.xlsx", 1, 2, None),
-                ("documents/Test Domain/t.csv", 2, 2, None)]
+        return [
+            ("documents/Test Domain/t.xlsx", 1, 2, None),
+            ("documents/Test Domain/t.csv", 2, 2, None),
+        ]
 
     monkeypatch.setattr(tools.index_search, "hybrid_search_ranked", fake_hybrid)
     output = tools.search_docs("q", k=2, ctx=ctx)
@@ -242,7 +298,8 @@ def test_search_docs_cites_sheet_and_row(tmp_path, monkeypatch):
 
 
 def test_search_docs_keeps_line_citations_without_address_columns(
-        tmp_path, monkeypatch):
+    tmp_path, monkeypatch
+):
     ctx = _legacy_context(tmp_path)
 
     def fake_hybrid(con, query, k, **kwargs):
@@ -256,11 +313,14 @@ def test_search_docs_keeps_line_citations_without_address_columns(
 def test_read_table_reads_the_cited_row(tmp_path):
     ctx = _table_context(tmp_path)
     workbook = ctx.docs_dir / "t.xlsx"
-    rendered = {number: text
-                for _, number, text in tools.index_build.table_rows(workbook, "Data")}
+    rendered = {
+        number: text
+        for _, number, text in tools.index_build.table_rows(workbook, "Data")
+    }
 
     assert tools.read_table("t.xlsx", 5, sheet="Data", ctx=ctx) == (
-        f"t.xlsx!Data:5: {rendered[5]}")
+        f"t.xlsx!Data:5: {rendered[5]}"
+    )
     assert "Country: France" in rendered[5]
     assert "2019: 1.2" in rendered[5]
 
@@ -289,7 +349,8 @@ def test_read_table_rejects_bad_addresses(tmp_path):
     with pytest.raises(ValueError, match="sheet is required for an xlsx"):
         tools.read_table("t.xlsx", 5, ctx=ctx)
     assert tools.read_table("t.xlsx", 99, sheet="Data", ctx=ctx) == (
-        "t.xlsx: no table rows 99-99")
+        "t.xlsx: no table rows 99-99"
+    )
     with pytest.raises(ValueError, match="outside the domain documents"):
         tools.read_table("../../etc/passwd", 1, ctx=ctx)
 
@@ -336,11 +397,13 @@ def test_grep_skips_a_workbook_symlink_that_leaves_the_domain(tmp_path):
 
 def test_read_table_is_specified_and_dispatched(tmp_path):
     ctx = _table_context(tmp_path)
-    spec = next(item for item in tools.SPECS
-                if item["function"]["name"] == "read_table")
+    spec = next(
+        item for item in tools.SPECS if item["function"]["name"] == "read_table"
+    )
     assert spec["function"]["parameters"]["required"] == ["path", "row"]
 
     output = tools.dispatch(
-        "read_table", {"path": "t.xlsx", "row": 5, "sheet": "Data"}, ctx)
+        "read_table", {"path": "t.xlsx", "row": 5, "sheet": "Data"}, ctx
+    )
     assert output.startswith("t.xlsx!Data:5: ")
     assert "France" in output

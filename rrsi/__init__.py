@@ -38,6 +38,21 @@ screened for leakage) lives behind the Domain interface in rrsi.domain and is
 implemented under domains/<name>/adapter.py.
 """
 
-__all__ = ["config", "schedule", "history", "components", "select",
-           "evaluate", "calibrate", "propose", "critic", "analyst",
-           "digester", "loop", "driver", "domain", "gitops", "llm"]
+__all__ = [
+    "config",
+    "schedule",
+    "history",
+    "components",
+    "select",
+    "evaluate",
+    "calibrate",
+    "propose",
+    "critic",
+    "analyst",
+    "digester",
+    "loop",
+    "driver",
+    "domain",
+    "gitops",
+    "llm",
+]

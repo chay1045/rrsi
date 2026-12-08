@@ -34,9 +34,16 @@ from pathlib import Path
 import openpyxl
 from openpyxl.utils import get_column_letter
 
-from embed import (DIMS, EMBED_MAX_TOKENS, ChunkTokenizer, Embedder,
-                   EmbeddingGemma, EmbeddingGemmaTokenizer, check_vectors,
-                   document_text)
+from embed import (
+    DIMS,
+    EMBED_MAX_TOKENS,
+    ChunkTokenizer,
+    Embedder,
+    EmbeddingGemma,
+    EmbeddingGemmaTokenizer,
+    check_vectors,
+    document_text,
+)
 
 DATA_DIR = Path(os.environ.get("AGORA_DATA", Path.home() / "work" / "agora-data"))
 DOCS_DIR = DATA_DIR / "documents"
@@ -142,7 +149,7 @@ def breadcrumb(*parts: str) -> str:
     text = " > ".join(parts)
     if len(text) <= BREADCRUMB_CHARS:
         return text
-    return "…" + text[-(BREADCRUMB_CHARS - 1):]
+    return "…" + text[-(BREADCRUMB_CHARS - 1) :]
 
 
 def _md_units(text: str, title: str) -> Iterator[Unit]:
@@ -251,11 +258,15 @@ def header_labels(lines: Sequence[Sequence[object]]) -> list[str]:
     width = max((len(line) for line in lines), default=0)
     labels = []
     for index in range(width):
-        parts = [cell_text(line[index]) for line in lines
-                 if index < len(line) and is_label_cell(line[index])]
+        parts = [
+            cell_text(line[index])
+            for line in lines
+            if index < len(line) and is_label_cell(line[index])
+        ]
         label = " ".join(parts) if parts else get_column_letter(index + 1)
-        labels.append(label if len(label) <= LABEL_CHARS
-                      else "…" + label[-(LABEL_CHARS - 1):])
+        labels.append(
+            label if len(label) <= LABEL_CHARS else "…" + label[-(LABEL_CHARS - 1) :]
+        )
     return labels
 
 
@@ -288,7 +299,11 @@ def _labels_align(lines: Sequence[Sequence[object]], data: Sequence[object]) -> 
     """True when a label cell is above a number of the data row."""
     for line in lines:
         for index, cell in enumerate(line):
-            if index < len(data) and is_label_cell(cell) and _number(data[index]) is not None:
+            if (
+                index < len(data)
+                and is_label_cell(cell)
+                and _number(data[index]) is not None
+            ):
                 return True
     return False
 
@@ -309,8 +324,9 @@ def _rendered(rows: Iterator[Sequence[object]]) -> Iterator[tuple[int, str]]:
             recent = [*recent, cells][-4:]
 
 
-def table_rows(path: Path, sheet: str | None = None
-               ) -> Iterator[tuple[str | None, int, str]]:
+def table_rows(
+    path: Path, sheet: str | None = None
+) -> Iterator[tuple[str | None, int, str]]:
     """(sheet, row, text) for each non-blank row, in file order.
 
     xlsx: all sheets in workbook order, or ``sheet`` only. ``row`` is the
@@ -338,8 +354,9 @@ def table_rows(path: Path, sheet: str | None = None
         names = list(wb.sheetnames)
         if sheet is not None and sheet not in names:
             raise ValueError(
-                f"{path}: no sheet {sheet!r}; choose from: {', '.join(names)}")
-        for name in (names if sheet is None else [sheet]):
+                f"{path}: no sheet {sheet!r}; choose from: {', '.join(names)}"
+            )
+        for name in names if sheet is None else [sheet]:
             for number, text in _rendered(wb[name].iter_rows(values_only=True)):
                 yield name, number, text
         return
@@ -357,14 +374,17 @@ def _xlsx_units(path: Path) -> Iterator[Unit]:
     # One counter over the non-blank rows of all sheets keeps a chunk range
     # sane when a sheet is small; `row` is the worksheet row.
     for lineno, (sheet, row, text) in enumerate(table_rows(path), 1):
-        yield Unit(breadcrumb(f"{path.stem} > {sheet}"), lineno, lineno, text,
-                   sheet, row)
+        yield Unit(
+            breadcrumb(f"{path.stem} > {sheet}"), lineno, lineno, text, sheet, row
+        )
 
 
 def _units(path: Path) -> Iterator[Unit]:
     suffix = path.suffix.lower()
     if suffix == ".md":
-        yield from _md_units(path.read_text(encoding="utf-8", errors="replace"), path.stem)
+        yield from _md_units(
+            path.read_text(encoding="utf-8", errors="replace"), path.stem
+        )
     elif suffix == ".csv":
         yield from _csv_units(path)
     elif suffix == ".xlsx":
@@ -375,8 +395,7 @@ def _newlines(text: str) -> list[int]:
     return [i for i, char in enumerate(text) if char == "\n"]
 
 
-def _slice(unit: Unit, start: int, end: int,
-           newlines: list[int] | None = None) -> Unit:
+def _slice(unit: Unit, start: int, end: int, newlines: list[int] | None = None) -> Unit:
     """One character slice of a unit, with line numbers clamped to its own span.
 
     A csv record index is not a line number, so the clamp keeps a split row on
@@ -431,7 +450,10 @@ def _tail(group: list[Unit], tokenizer: ChunkTokenizer) -> list[Unit]:
     for unit in reversed(group):
         spans = tokenizer.spans(unit.text)
         if tail:
-            if n_tokens("\n\n".join(u.text for u in [unit, *tail]), tokenizer) > OVERLAP_TOK:
+            if (
+                n_tokens("\n\n".join(u.text for u in [unit, *tail]), tokenizer)
+                > OVERLAP_TOK
+            ):
                 break
             tail.insert(0, unit)
             continue
@@ -465,11 +487,16 @@ def chunks(units: list[Unit], tokenizer: ChunkTokenizer) -> list[Chunk]:
             group, overlap_n = [unit], 0
             continue
         own = group[overlap_n:]
-        heading_break = (_size(own, tokenizer) >= MIN_TOK
-                         and unit.heading_path != own[-1].heading_path)
+        heading_break = (
+            _size(own, tokenizer) >= MIN_TOK
+            and unit.heading_path != own[-1].heading_path
+        )
         sheet_break = unit.sheet is not None and unit.sheet != own[-1].sheet
-        if (not heading_break and not sheet_break
-                and _size(group + [unit], tokenizer) <= MAX_TOK):
+        if (
+            not heading_break
+            and not sheet_break
+            and _size(group + [unit], tokenizer) <= MAX_TOK
+        ):
             group.append(unit)
             continue
         groups.append(group)
@@ -481,26 +508,39 @@ def chunks(units: list[Unit], tokenizer: ChunkTokenizer) -> list[Chunk]:
         groups.append(group)
 
     return [
-        Chunk(max(g, key=lambda u: n_tokens(u.text, tokenizer)).heading_path,
-              g[0].line_start, g[-1].line_end, "\n\n".join(u.text for u in g),
-              g[0].sheet, g[0].row, g[-1].row)
+        Chunk(
+            max(g, key=lambda u: n_tokens(u.text, tokenizer)).heading_path,
+            g[0].line_start,
+            g[-1].line_end,
+            "\n\n".join(u.text for u in g),
+            g[0].sheet,
+            g[0].row,
+            g[-1].row,
+        )
         for g in _fold_strays(groups, tokenizer)
     ]
 
 
-def _fold_strays(groups: list[list[Unit]], tokenizer: ChunkTokenizer
-                 ) -> list[list[Unit]]:
+def _fold_strays(
+    groups: list[list[Unit]], tokenizer: ChunkTokenizer
+) -> list[list[Unit]]:
     """Fold footer-sized chunks into a neighbour of the same sheet."""
     out: list[list[Unit]] = []
     for i, group in enumerate(groups):
         if _size(group, tokenizer) < STRAY_TOK:
             sheet = group[0].sheet
-            if (i + 1 < len(groups) and groups[i + 1][0].sheet == sheet
-                    and _size(group + groups[i + 1], tokenizer) <= MAX_TOK):
+            if (
+                i + 1 < len(groups)
+                and groups[i + 1][0].sheet == sheet
+                and _size(group + groups[i + 1], tokenizer) <= MAX_TOK
+            ):
                 groups[i + 1] = group + groups[i + 1]
                 continue
-            if (out and out[-1][0].sheet == sheet
-                    and _size(out[-1] + group, tokenizer) <= MAX_TOK):
+            if (
+                out
+                and out[-1][0].sheet == sheet
+                and _size(out[-1] + group, tokenizer) <= MAX_TOK
+            ):
                 out[-1].extend(group)
                 continue
         out.append(group)
@@ -522,24 +562,31 @@ def load_vec(con: sqlite3.Connection) -> None:
         import sqlite_vec
     except ImportError as exc:
         raise RuntimeError(
-            "sqlite-vec is not installed; pip install sqlite-vec") from exc
+            "sqlite-vec is not installed; pip install sqlite-vec"
+        ) from exc
     con.enable_load_extension(True)
     sqlite_vec.load(con)
     con.enable_load_extension(False)
 
 
-def _write_vectors(con: sqlite3.Connection, embedder: Embedder,
-                   pending: list[tuple[int, str, str]]) -> None:
+def _write_vectors(
+    con: sqlite3.Connection, embedder: Embedder, pending: list[tuple[int, str, str]]
+) -> None:
     """Embed one batch and insert it. Raises before a poisoned row is written."""
     if int(getattr(embedder, "dims", 0)) != DIMS:
-        raise ValueError(f"embedder dims {getattr(embedder, 'dims', None)}, expected {DIMS}")
+        raise ValueError(
+            f"embedder dims {getattr(embedder, 'dims', None)}, expected {DIMS}"
+        )
     texts = [text for _, _, text in pending]
     titles = [title for _, title, _ in pending]
     vectors = check_vectors(embedder.encode_documents(texts, titles), len(pending))
     con.executemany(
         "INSERT INTO chunk_vectors (chunk_id, embedding) VALUES (?, ?)",
-        [(chunk_id, vector.tobytes())
-         for (chunk_id, _, _), vector in zip(pending, vectors)])
+        [
+            (chunk_id, vector.tobytes())
+            for (chunk_id, _, _), vector in zip(pending, vectors)
+        ],
+    )
 
 
 def _embedder_id(embedder: Embedder | None) -> str:
@@ -548,8 +595,7 @@ def _embedder_id(embedder: Embedder | None) -> str:
     return getattr(embedder, "id", type(embedder).__name__)
 
 
-def build_key(root: Path, tokenizer: ChunkTokenizer,
-              embedder: Embedder | None) -> str:
+def build_key(root: Path, tokenizer: ChunkTokenizer, embedder: Embedder | None) -> str:
     """Hash everything that can change the stored chunks or vectors.
 
     The key covers the corpus bytes, the chunker version and parameters, the
@@ -569,8 +615,9 @@ def build_key(root: Path, tokenizer: ChunkTokenizer,
         "dims": DIMS,
     }
     digest = hashlib.sha256(json.dumps(facts, sort_keys=True).encode())
-    for path in sorted(p for p in root.rglob("*")
-                       if p.is_file() and p.suffix.lower() in SUFFIXES):
+    for path in sorted(
+        p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in SUFFIXES
+    ):
         digest.update(f"{path.relative_to(root).as_posix()}\0".encode())
         with path.open("rb") as handle:
             for block in iter(lambda: handle.read(1 << 20), b""):
@@ -578,20 +625,30 @@ def build_key(root: Path, tokenizer: ChunkTokenizer,
     return digest.hexdigest()
 
 
-def _log_progress(domain: str, done_files: int, n_files: int,
-                  done_bytes: int, total_bytes: int, chunks: int,
-                  started: float, embedding: bool,
-                  last_path: Path | None = None) -> None:
+def _log_progress(
+    domain: str,
+    done_files: int,
+    n_files: int,
+    done_bytes: int,
+    total_bytes: int,
+    chunks: int,
+    started: float,
+    embedding: bool,
+    last_path: Path | None = None,
+) -> None:
     """One progress line: files, bytes, chunks, rate and a byte-fraction ETA."""
     elapsed = time.perf_counter() - started
     fraction = done_bytes / total_bytes if total_bytes else 1.0
     rate = chunks / elapsed if elapsed else 0.0
     eta = elapsed * (1 - fraction) / fraction if 0 < fraction < 1 else 0.0
     current = f" last {last_path.name[:60]}" if last_path is not None else ""
-    print(f"{domain}: {'embed' if embedding else 'fts'} "
-          f"{done_files}/{n_files} files, {fraction * 100:5.1f}% bytes, "
-          f"{chunks} chunks, {rate:.1f} chunks/s, {elapsed / 60:.1f} min, "
-          f"ETA {eta / 60:.1f} min{current}", flush=True)
+    print(
+        f"{domain}: {'embed' if embedding else 'fts'} "
+        f"{done_files}/{n_files} files, {fraction * 100:5.1f}% bytes, "
+        f"{chunks} chunks, {rate:.1f} chunks/s, {elapsed / 60:.1f} min, "
+        f"ETA {eta / 60:.1f} min{current}",
+        flush=True,
+    )
 
 
 def _has_committed_chunks(path: Path) -> bool:
@@ -605,11 +662,13 @@ def _has_committed_chunks(path: Path) -> bool:
         return False
 
 
-def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
-                 index_dir: Path = INDEX_DIR,
-                 embedder: Embedder | None = None,
-                 tokenizer: ChunkTokenizer | None = None
-                 ) -> tuple[dict[str, int], int, Path, str]:
+def build_domain(
+    domain: str,
+    docs_dir: Path = DOCS_DIR,
+    index_dir: Path = INDEX_DIR,
+    embedder: Embedder | None = None,
+    tokenizer: ChunkTokenizer | None = None,
+) -> tuple[dict[str, int], int, Path, str]:
     """(re)build one domain's index from scratch; return (counts, chunks, db, key).
 
     With ``embedder``, also write 768d document vectors to the ``chunk_vectors``
@@ -631,10 +690,13 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = db_path.with_name(db_path.name + ".tmp")
 
-    files = sorted(p for p in root.rglob("*")
-                   if p.is_file() and p.suffix.lower() in SUFFIXES)
-    file_bytes = {f"documents/{domain}/{p.relative_to(root).as_posix()}":
-                  p.stat().st_size for p in files}
+    files = sorted(
+        p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in SUFFIXES
+    )
+    file_bytes = {
+        f"documents/{domain}/{p.relative_to(root).as_posix()}": p.stat().st_size
+        for p in files
+    }
     total_bytes = sum(file_bytes.values())
 
     # A crash leaves the tmp database with every committed file. Resume only
@@ -661,35 +723,44 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
     last_report = time.perf_counter()
     started_domain = last_report
     pending: list[tuple[int, str, str]] = []
-    print(f"{domain}: {len(files)} files, {total_bytes / 1e6:.1f} MB, "
-          f"chunker v{CHUNKER_VERSION}, tokenizer {tokenizer.id}, {DIMS}d",
-          flush=True)
+    print(
+        f"{domain}: {len(files)} files, {total_bytes / 1e6:.1f} MB, "
+        f"chunker v{CHUNKER_VERSION}, tokenizer {tokenizer.id}, {DIMS}d",
+        flush=True,
+    )
     con = sqlite3.connect(tmp_path)
     try:
         if not resume:
             con.executescript(SCHEMA)
             con.executemany(
                 "INSERT INTO meta (key, value) VALUES (?, ?)",
-                [("build_key", key), ("chunker_version", str(CHUNKER_VERSION)),
-                 ("tokenizer", tokenizer.id),
-                 ("embedder", _embedder_id(embedder)),
-                 ("max_tok", str(MAX_TOK)), ("overlap_tok", str(OVERLAP_TOK)),
-                 ("embed_max_tokens", str(EMBED_MAX_TOKENS)),
-                 ("dims", str(DIMS))])
+                [
+                    ("build_key", key),
+                    ("chunker_version", str(CHUNKER_VERSION)),
+                    ("tokenizer", tokenizer.id),
+                    ("embedder", _embedder_id(embedder)),
+                    ("max_tok", str(MAX_TOK)),
+                    ("overlap_tok", str(OVERLAP_TOK)),
+                    ("embed_max_tokens", str(EMBED_MAX_TOKENS)),
+                    ("dims", str(DIMS)),
+                ],
+            )
         if embedder is not None:
             load_vec(con)
-            tables = {row[0] for row in
-                      con.execute("SELECT name FROM sqlite_master")}
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master")}
             if "chunk_vectors" not in tables:
                 con.executescript(VECTOR_SCHEMA)
 
-        existing = {row[0] for row in
-                    con.execute("SELECT DISTINCT doc_path FROM chunks")}
+        existing = {
+            row[0] for row in con.execute("SELECT DISTINCT doc_path FROM chunks")
+        }
         done_files = len(existing)
         done_bytes = sum(file_bytes.get(doc, 0) for doc in existing)
         total = con.execute("SELECT count(*) FROM chunks").fetchone()[0]
-        next_id = (con.execute(
-            "SELECT COALESCE(MAX(chunk_id), 0) FROM chunks").fetchone()[0] or 0) + 1
+        next_id = (
+            con.execute("SELECT COALESCE(MAX(chunk_id), 0) FROM chunks").fetchone()[0]
+            or 0
+        ) + 1
         for doc in existing:
             kind = SUFFIXES.get(Path(doc).suffix.lower())
             if kind in counts:
@@ -703,21 +774,36 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
             if doc_path in existing:
                 continue
             file_started = time.perf_counter()
-            print(f"{domain}: file {done_files + 1}/{len(files)} "
-                  f"({path.stat().st_size / 1e6:.1f} MB) {path.name[:100]}",
-                  flush=True)
+            print(
+                f"{domain}: file {done_files + 1}/{len(files)} "
+                f"({path.stat().st_size / 1e6:.1f} MB) {path.name[:100]}",
+                flush=True,
+            )
             rows = []
             for chunk in chunks(list(_units(path)), tokenizer):
-                size = n_tokens(document_text(chunk.heading_path, chunk.text),
-                                tokenizer)
+                size = n_tokens(
+                    document_text(chunk.heading_path, chunk.text), tokenizer
+                )
                 if size > EMBED_MAX_TOKENS:
                     raise ValueError(
                         f"{doc_path}:{chunk.line_start}: chunk is {size} tokens, "
-                        f"embedder window is {EMBED_MAX_TOKENS}")
-                rows.append((next_id, domain, doc_path, chunk.line_start,
-                             chunk.line_end, chunk.heading_path, chunk.text,
-                             cjk_split(chunk.text), chunk.sheet, chunk.row,
-                             chunk.row_end))
+                        f"embedder window is {EMBED_MAX_TOKENS}"
+                    )
+                rows.append(
+                    (
+                        next_id,
+                        domain,
+                        doc_path,
+                        chunk.line_start,
+                        chunk.line_end,
+                        chunk.heading_path,
+                        chunk.text,
+                        cjk_split(chunk.text),
+                        chunk.sheet,
+                        chunk.row,
+                        chunk.row_end,
+                    )
+                )
                 if embedder is not None:
                     pending.append((next_id, chunk.heading_path, chunk.text))
                     if len(pending) >= VECTOR_BATCH:
@@ -727,7 +813,9 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
             con.executemany(
                 "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
                 " line_end, heading_path, text, cjk, sheet, row, row_end)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
             if embedder is not None and pending:
                 _write_vectors(con, embedder, pending)
                 pending.clear()
@@ -738,15 +826,22 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
             total += len(rows)
             took = time.perf_counter() - file_started
             if took >= SLOW_FILE_SECONDS:
-                print(f"{domain}: done {path.name[:80]} in {took:.1f}s",
-                      flush=True)
+                print(f"{domain}: done {path.name[:80]} in {took:.1f}s", flush=True)
             done_files += 1
             done_bytes += path.stat().st_size
             now = time.perf_counter()
             if now - last_report >= PROGRESS_SECONDS:
-                _log_progress(domain, done_files, len(files), done_bytes,
-                              total_bytes, total, started_domain,
-                              embedder is not None, path)
+                _log_progress(
+                    domain,
+                    done_files,
+                    len(files),
+                    done_bytes,
+                    total_bytes,
+                    total,
+                    started_domain,
+                    embedder is not None,
+                    path,
+                )
                 last_report = now
         if pending:
             _write_vectors(con, embedder, pending)
@@ -762,9 +857,17 @@ def build_domain(domain: str, docs_dir: Path = DOCS_DIR,
     finally:
         con.close()
     tmp_path.replace(db_path)
-    _log_progress(domain, done_files, len(files), done_bytes, total_bytes,
-                  total, started_domain, embedder is not None,
-                  files[-1] if files else None)
+    _log_progress(
+        domain,
+        done_files,
+        len(files),
+        done_bytes,
+        total_bytes,
+        total,
+        started_domain,
+        embedder is not None,
+        files[-1] if files else None,
+    )
     return counts, total, db_path, key
 
 
@@ -774,12 +877,19 @@ def main(argv: list[str] | None = None) -> None:
     faulthandler.enable()
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--domain", action="append", metavar="NAME",
-                    help="exact domain directory name; repeatable; default: all")
+    ap.add_argument(
+        "--domain",
+        action="append",
+        metavar="NAME",
+        help="exact domain directory name; repeatable; default: all",
+    )
     ap.add_argument("--docs-dir", type=Path, default=DOCS_DIR)
     ap.add_argument("--index-dir", type=Path, default=INDEX_DIR)
-    ap.add_argument("--embed", action="store_true",
-                    help="also write 768d EmbeddingGemma 2 vectors (sqlite-vec)")
+    ap.add_argument(
+        "--embed",
+        action="store_true",
+        help="also write 768d EmbeddingGemma 2 vectors (sqlite-vec)",
+    )
     args = ap.parse_args(argv)
 
     if not args.docs_dir.is_dir():
@@ -788,7 +898,9 @@ def main(argv: list[str] | None = None) -> None:
     domains = args.domain or all_domains
     for domain in domains:
         if domain not in all_domains:
-            ap.error(f"unknown domain {domain!r}; choose from: {', '.join(all_domains)}")
+            ap.error(
+                f"unknown domain {domain!r}; choose from: {', '.join(all_domains)}"
+            )
 
     embedder = EmbeddingGemma() if args.embed else None
     if embedder is not None:
@@ -800,20 +912,27 @@ def main(argv: list[str] | None = None) -> None:
     for domain in domains:
         started = time.perf_counter()
         counts, n_chunks, db_path, key = build_domain(
-            domain, args.docs_dir, args.index_dir, embedder)
+            domain, args.docs_dir, args.index_dir, embedder
+        )
         elapsed = time.perf_counter() - started
-        print(f"{domain}: {counts['md']} md + {counts['xlsx']} xlsx + {counts['csv']} csv"
-              f" -> {n_chunks} chunks in {elapsed:.1f}s -> {db_path}"
-              f" (build key {key})", flush=True)
+        print(
+            f"{domain}: {counts['md']} md + {counts['xlsx']} xlsx + {counts['csv']} csv"
+            f" -> {n_chunks} chunks in {elapsed:.1f}s -> {db_path}"
+            f" (build key {key})",
+            flush=True,
+        )
         for kind in totals:
             totals[kind] += counts[kind]
         total_chunks += n_chunks
     if len(domains) > 1:
         elapsed = time.perf_counter() - started_all
         peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-        print(f"total: {totals['md']} md + {totals['xlsx']} xlsx + {totals['csv']} csv"
-              f" -> {total_chunks} chunks in {len(domains)} domains,"
-              f" {elapsed:.1f}s, peak RSS {peak_mb:.0f} MiB", flush=True)
+        print(
+            f"total: {totals['md']} md + {totals['xlsx']} xlsx + {totals['csv']} csv"
+            f" -> {total_chunks} chunks in {len(domains)} domains,"
+            f" {elapsed:.1f}s, peak RSS {peak_mb:.0f} MiB",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

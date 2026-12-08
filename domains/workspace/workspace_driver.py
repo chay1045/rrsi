@@ -65,7 +65,10 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "6"))
 TIMEOUT_PER_TASK = int(os.environ.get("TIMEOUT_PER_TASK", "3600"))
 JOBS_DIR = os.environ.get("RRSI_JOBS_DIR", os.path.join(HERE, "runs"))
 RUNS = os.path.join(JOBS_DIR, MODEL_LABEL)
-WORKSPACES = os.path.join(os.environ.get("RRSI_WORKSPACES", os.path.join(HERE, "workspaces")), MODEL_LABEL.replace("/", "__"))
+WORKSPACES = os.path.join(
+    os.environ.get("RRSI_WORKSPACES", os.path.join(HERE, "workspaces")),
+    MODEL_LABEL.replace("/", "__"),
+)
 
 AGENT_CONFIG_VALUES = {
     "max_steps": int(os.environ.get("MAX_STEPS", "250")),
@@ -141,7 +144,9 @@ def find_tasks(subset_file: str | None) -> list[dict]:
     tasks = []
     troot = os.path.join(HARVEY_LAB_ROOT, "tasks")
     for dirpath, dirnames, filenames in os.walk(troot):
-        if "task.json" in filenames and os.path.isdir(os.path.join(dirpath, "documents")):
+        if "task.json" in filenames and os.path.isdir(
+            os.path.join(dirpath, "documents")
+        ):
             rel = os.path.relpath(dirpath, troot)
             tasks.append({"id": rel, "name": rel.replace("/", "__"), "dir": dirpath})
     tasks.sort(key=lambda t: t["id"])
@@ -245,9 +250,12 @@ async def main():
     if args.limit:
         tasks = tasks[: args.limit]
 
-    print(f"[driver] {len(tasks)} tasks | model={ORCHESTRATOR_MODEL} "
-          f"label={MODEL_LABEL} | gateway={GATEWAY_URL} "
-          f"| concurrency={MAX_CONCURRENT}", flush=True)
+    print(
+        f"[driver] {len(tasks)} tasks | model={ORCHESTRATOR_MODEL} "
+        f"label={MODEL_LABEL} | gateway={GATEWAY_URL} "
+        f"| concurrency={MAX_CONCURRENT}",
+        flush=True,
+    )
     sem = asyncio.Semaphore(MAX_CONCURRENT)
     results = await asyncio.gather(*(run_one(t, sem) for t in tasks))
     by_status: dict[str, int] = {}

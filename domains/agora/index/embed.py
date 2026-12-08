@@ -45,12 +45,11 @@ class Embedder(Protocol):
     dims: int
     id: str
 
-    def encode_documents(self, texts: Sequence[str],
-                         titles: Sequence[str]) -> np.ndarray:
-        ...
+    def encode_documents(
+        self, texts: Sequence[str], titles: Sequence[str]
+    ) -> np.ndarray: ...
 
-    def encode_queries(self, texts: Sequence[str]) -> np.ndarray:
-        ...
+    def encode_queries(self, texts: Sequence[str]) -> np.ndarray: ...
 
 
 class ChunkTokenizer(Protocol):
@@ -78,7 +77,8 @@ class EmbeddingGemmaTokenizer:
         path = Path(model_dir) / "tokenizer.json"
         if not path.is_file():
             raise FileNotFoundError(
-                f"no tokenizer at {path}; set AGORA_EMBEDDER or install the model")
+                f"no tokenizer at {path}; set AGORA_EMBEDDER or install the model"
+            )
         self._tokenizer = Tokenizer.from_file(str(path))
         digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
         self.id = f"embeddinggemma2:{digest}"
@@ -114,22 +114,28 @@ def check_vectors(vectors, rows: int | None = None) -> np.ndarray:
         row, column = np.argwhere(~finite)[0]
         raise ValueError(
             f"non-finite embedding at row {row}, column {column}; "
-            "refusing to write a poisoned index")
+            "refusing to write a poisoned index"
+        )
     return array
 
 
 class EmbeddingGemma:
     """The text tower of EmbeddingGemma 2, loaded from a local directory."""
 
-    def __init__(self, model_dir: Path | str = MODEL_DIR,
-                 device: str | None = None, batch_size: int = BATCH_SIZE):
+    def __init__(
+        self,
+        model_dir: Path | str = MODEL_DIR,
+        device: str | None = None,
+        batch_size: int = BATCH_SIZE,
+    ):
         import torch
         from sentence_transformers import SentenceTransformer
 
         path = Path(model_dir)
         if not path.is_dir():
             raise FileNotFoundError(
-                f"no embedder at {path}; set AGORA_EMBEDDER or install the model")
+                f"no embedder at {path}; set AGORA_EMBEDDER or install the model"
+            )
         self.dims = DIMS
         self.batch_size = max(1, int(batch_size))
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -168,12 +174,14 @@ class EmbeddingGemma:
         )
         return check_vectors(vectors, len(texts))
 
-    def encode_documents(self, texts: Sequence[str],
-                         titles: Sequence[str]) -> np.ndarray:
+    def encode_documents(
+        self, texts: Sequence[str], titles: Sequence[str]
+    ) -> np.ndarray:
         if len(texts) != len(titles):
             raise ValueError("documents and titles must have the same length")
-        return self._encode([document_text(title, text)
-                             for title, text in zip(titles, texts)])
+        return self._encode(
+            [document_text(title, text) for title, text in zip(titles, texts)]
+        )
 
     def encode_queries(self, texts: Sequence[str]) -> np.ndarray:
         return self._encode([query_text(text) for text in texts])

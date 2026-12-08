@@ -41,8 +41,7 @@ LIVE = os.environ.get("AGORA_LIVE") == "1"
 # Provider retry policy. Three retries means at most four attempts per turn.
 # The timeout is per request, not per episode; the adapter still caps the task.
 REQUEST_RETRIES = max(0, int(os.environ.get("AGORA_REQUEST_RETRIES", "3")))
-REQUEST_TIMEOUT_S = max(1.0, float(os.environ.get(
-    "AGORA_REQUEST_TIMEOUT_S", "600")))
+REQUEST_TIMEOUT_S = max(1.0, float(os.environ.get("AGORA_REQUEST_TIMEOUT_S", "600")))
 SEED = int(os.environ["AGORA_SEED"]) if os.environ.get("AGORA_SEED") else None
 RETRY_BASE_S = 2.0
 RETRY_MAX_S = 30.0
@@ -51,14 +50,15 @@ _SLEEP = time.sleep
 
 def _retry_delay(attempt: int) -> float:
     """Full-jitter exponential backoff for retry number ``attempt`` (0-based)."""
-    ceiling = min(RETRY_MAX_S, RETRY_BASE_S * (2 ** attempt))
+    ceiling = min(RETRY_MAX_S, RETRY_BASE_S * (2**attempt))
     return random.uniform(0.0, ceiling)
 
 
 def _transient(exc: Exception, openai) -> bool:
     """A provider error that a retry can fix."""
-    if isinstance(exc, (openai.APITimeoutError, openai.APIConnectionError,
-                        openai.RateLimitError)):
+    if isinstance(
+        exc, (openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError)
+    ):
         return True
     status = getattr(exc, "status_code", None)
     return isinstance(status, int) and (status == 429 or 500 <= status < 600)
@@ -66,7 +66,11 @@ def _transient(exc: Exception, openai) -> bool:
 
 def _clip(value, limit: int = 800) -> str:
     text = "" if value is None else str(value)
-    return text if len(text) <= limit else text[:limit] + f" ...[+{len(text) - limit} chars]"
+    return (
+        text
+        if len(text) <= limit
+        else text[:limit] + f" ...[+{len(text) - limit} chars]"
+    )
 
 
 def _tokenize_url(base_url: str) -> str:
@@ -74,13 +78,16 @@ def _tokenize_url(base_url: str) -> str:
     parts = urlsplit(base_url)
     path = parts.path.rstrip("/")
     if path.endswith("/v1"):
-        path = path[:-len("/v1")]
+        path = path[: -len("/v1")]
     return urlunsplit((parts.scheme, parts.netloc, path + "/tokenize", "", ""))
 
 
 def _post_json(url: str, body: dict) -> dict:
-    request = Request(url, data=json.dumps(body).encode("utf-8"),
-                      headers={"Content-Type": "application/json"})
+    request = Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
     # A 262k-token prompt can take a few seconds to render and tokenize.
     with urlopen(request, timeout=30) as response:
         return json.load(response)
@@ -93,11 +100,16 @@ def _countable(messages: list[dict]) -> list[dict]:
     is None. The chat route renders the same message with an empty text block,
     so normalize it here to keep the count exact.
     """
-    return [({**message, "content": ""}
-             if message.get("role") == "assistant"
-             and message.get("content") is None
-             and message.get("tool_calls") else message)
-            for message in messages]
+    return [
+        (
+            {**message, "content": ""}
+            if message.get("role") == "assistant"
+            and message.get("content") is None
+            and message.get("tool_calls")
+            else message
+        )
+        for message in messages
+    ]
 
 
 def _token_counter(base_url: str | None = None, model: str | None = None):
@@ -108,26 +120,32 @@ def _token_counter(base_url: str | None = None, model: str | None = None):
     ``/tokenize`` disables the counter after the first failure; the graph then
     uses the chars estimate for the rest of the episode.
     """
-    url = _tokenize_url(base_url or os.environ.get(
-        "OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"))
+    url = _tokenize_url(
+        base_url or os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1")
+    )
     name = model or MODEL
     available = True
 
-    def count(messages: list[dict],
-              specs: list[dict] | None = None) -> int | None:
+    def count(messages: list[dict], specs: list[dict] | None = None) -> int | None:
         nonlocal available
         if not available:
             return None
-        body = {"model": name, "messages": _countable(messages),
-                "add_generation_prompt": True}
+        body = {
+            "model": name,
+            "messages": _countable(messages),
+            "add_generation_prompt": True,
+        }
         if specs:
             body["tools"] = specs
         try:
             payload = _post_json(url, body)
         except Exception as exc:  # unreachable or unsupported endpoint
             available = False
-            print(f"warning: exact token counter unavailable at {url}: {exc}; "
-                  "using the chars fallback", file=sys.stderr)
+            print(
+                f"warning: exact token counter unavailable at {url}: {exc}; "
+                "using the chars fallback",
+                file=sys.stderr,
+            )
             return None
         tokens = payload.get("count") if isinstance(payload, dict) else None
         if isinstance(tokens, int) and tokens > 0:
@@ -149,8 +167,10 @@ class _Live:
     def event(self, kind: str, **fields) -> None:
         stamp = time.strftime("%H:%M:%S")
         with open(self.json_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"time": stamp, "event": kind, **fields},
-                                    ensure_ascii=False) + "\n")
+            handle.write(
+                json.dumps({"time": stamp, "event": kind, **fields}, ensure_ascii=False)
+                + "\n"
+            )
         line = self._line(kind, fields)
         with open(self.text_path, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
@@ -159,58 +179,77 @@ class _Live:
     @staticmethod
     def _line(kind: str, f: dict) -> str:
         if kind == "run_start":
-            return (f"[live] RUN task={f['task']} model={f['model']} "
-                    f"trial={f['trial']} max_turns={f['max_turns']} "
-                    f"max_tokens={f['max_tokens']}\n"
-                    f"[live] QUESTION: {f['query']}\n"
-                    f"[live] SYSTEM: {f['system']}")
+            return (
+                f"[live] RUN task={f['task']} model={f['model']} "
+                f"trial={f['trial']} max_turns={f['max_turns']} "
+                f"max_tokens={f['max_tokens']}\n"
+                f"[live] QUESTION: {f['query']}\n"
+                f"[live] SYSTEM: {f['system']}"
+            )
         if kind == "model_request":
             tail = f["messages"][-1] if f["messages"] else {}
-            return (f"[live] MODEL turn={f['turn']} messages={len(f['messages'])} "
-                    f"last={tail.get('role')}:{_clip(tail.get('content'), 300)} "
-                    f"tools={f['tools']}")
+            return (
+                f"[live] MODEL turn={f['turn']} messages={len(f['messages'])} "
+                f"last={tail.get('role')}:{_clip(tail.get('content'), 300)} "
+                f"tools={f['tools']}"
+            )
         if kind == "model_reply":
             calls = "; ".join(
                 f"{c.get('function', {}).get('name')}"
                 f"({_clip(c.get('function', {}).get('arguments'), 240)})"
-                for c in (f.get("tool_calls") or []))
-            return (f"[live] REPLY turn={f['turn']} elapsed={f['elapsed_s']}s "
-                    f"content={_clip(f.get('content'), 400)} calls=[{calls}] "
-                    f"usage={f.get('usage')}")
+                for c in (f.get("tool_calls") or [])
+            )
+            return (
+                f"[live] REPLY turn={f['turn']} elapsed={f['elapsed_s']}s "
+                f"content={_clip(f.get('content'), 400)} calls=[{calls}] "
+                f"usage={f.get('usage')}"
+            )
         if kind == "model_error":
             return f"[live] MODEL ERROR turn={f['turn']} {f['error']}"
         if kind == "compaction":
-            return (f"[live] COMPACT turn={f['turn']} "
-                    f"before={f['before_tokens']} after={f['after_tokens']} "
-                    f"dropped={f['dropped_messages']} "
-                    f"fallback={f['fallback']} error={f.get('error')}")
+            return (
+                f"[live] COMPACT turn={f['turn']} "
+                f"before={f['before_tokens']} after={f['after_tokens']} "
+                f"dropped={f['dropped_messages']} "
+                f"fallback={f['fallback']} error={f.get('error')}"
+            )
         if kind == "token_drift":
-            return (f"[live] DRIFT turn={f['turn']} "
-                    f"predicted={f['predicted']} actual={f['actual']} "
-                    f"ratio={f['ratio']}")
+            return (
+                f"[live] DRIFT turn={f['turn']} "
+                f"predicted={f['predicted']} actual={f['actual']} "
+                f"ratio={f['ratio']}"
+            )
         if kind == "tool_call":
-            return (f"[live] TOOL {f['name']} "
-                    f"args={_clip(json.dumps(f.get('args'), ensure_ascii=False), 900)}")
+            return (
+                f"[live] TOOL {f['name']} "
+                f"args={_clip(json.dumps(f.get('args'), ensure_ascii=False), 900)}"
+            )
         if kind == "tool_result":
-            return (f"[live] RESULT {f['name']} chars={len(str(f.get('result')))} "
-                    f"preview={_clip(f.get('result'), 700)}")
+            return (
+                f"[live] RESULT {f['name']} chars={len(str(f.get('result')))} "
+                f"preview={_clip(f.get('result'), 700)}"
+            )
         if kind == "tool_error":
             return f"[live] TOOL ERROR {f['name']} {f['error']}"
         if kind == "run_error":
             return f"[live] RUN ERROR {f['error']}"
         if kind == "rerank_fallback":
-            return (f"[live] RERANK FALLBACK {f['name']} "
-                    f"calls={f['calls']} fallbacks={f['fallbacks']} "
-                    f"error={f['error']}")
+            return (
+                f"[live] RERANK FALLBACK {f['name']} "
+                f"calls={f['calls']} fallbacks={f['fallbacks']} "
+                f"error={f['error']}"
+            )
         if kind == "final":
             retrieval = f.get("retrieval") or {}
-            return (f"[live] FINAL status={f['status']} "
-                    f"answered={f.get('answered')} turns={f['turns']} "
-                    f"tokens={(f.get('usage') or {}).get('total_tokens')} "
-                    f"retries={f.get('retries')} "
-                    f"rerank_fallback={retrieval.get('rerank_fallbacks') or 0}/"
-                    f"{retrieval.get('rerank_calls') or 0} "
-                    f"answer={_clip(f.get('answer'), 1200)} error={f.get('error')}")
+            return (
+                f"[live] FINAL status={f['status']} "
+                f"answered={f.get('answered')} turns={f['turns']} "
+                f"tokens={(f.get('usage') or {}).get('total_tokens')} "
+                f"retries={f.get('retries')} "
+                f"rerank_fallback={retrieval.get('rerank_fallbacks') or 0}/"
+                f"{retrieval.get('rerank_calls') or 0} "
+                f"answer={_clip(f.get('answer'), 1200)} error={f.get('error')}"
+            )
         if kind == "skipped":
             return f"[live] SKIP task={f['task']} trial={f['trial']}"
         return f"[live] {kind} {json.dumps(f, ensure_ascii=False)[:500]}"
@@ -224,12 +263,14 @@ def _client():
     off, so ``stats["retries"]`` is the exact count for the trajectory.
     """
     import openai
-    from openai import (BadRequestError, OpenAI, UnprocessableEntityError)
+    from openai import BadRequestError, OpenAI, UnprocessableEntityError
 
     key = os.environ.get("OPENAI_API_KEY") or "dummy"
     endpoint = OpenAI(
         base_url=os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"),
-        api_key=key, max_retries=0)
+        api_key=key,
+        max_retries=0,
+    )
     # Keep the policy key out of the environment inherited by the python tool.
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("RRSI_API_KEY", None)
@@ -243,27 +284,38 @@ def _client():
         while True:
             try:
                 return endpoint.chat.completions.create(
-                    **request, timeout=REQUEST_TIMEOUT_S)
+                    **request, timeout=REQUEST_TIMEOUT_S
+                )
             except (BadRequestError, UnprocessableEntityError) as exc:
-                dropped = "seed" if "seed" in request else (
-                    "tool_choice" if "tool_choice" in request else None)
+                dropped = (
+                    "seed"
+                    if "seed" in request
+                    else ("tool_choice" if "tool_choice" in request else None)
+                )
                 if dropped is None:
                     raise
                 del request[dropped]
                 if dropped == "seed":
                     seed = None  # the endpoint does not support it
-                print(f"warning: endpoint rejected {dropped}: {exc}; "
-                      "retrying without it", file=sys.stderr)
+                print(
+                    f"warning: endpoint rejected {dropped}: {exc}; retrying without it",
+                    file=sys.stderr,
+                )
 
-    def call(messages: list[dict], specs: list[dict],
-             force: str | None = None) -> dict:
-        request = {"model": MODEL, "messages": messages, "tools": specs,
-                   "temperature": policy.TEMPERATURE,
-                   "max_tokens": policy.MAX_TOKENS}
+    def call(messages: list[dict], specs: list[dict], force: str | None = None) -> dict:
+        request = {
+            "model": MODEL,
+            "messages": messages,
+            "tools": specs,
+            "temperature": policy.TEMPERATURE,
+            "max_tokens": policy.MAX_TOKENS,
+        }
         if force == "answer":
             # The forced answer: the provider must not let the model continue.
-            request["tool_choice"] = {"type": "function",
-                                      "function": {"name": "answer"}}
+            request["tool_choice"] = {
+                "type": "function",
+                "function": {"name": "answer"},
+            }
         elif force == "required":
             # Final-phase calls before the last: python or answer, not text.
             request["tool_choice"] = "required"
@@ -306,35 +358,41 @@ def _summarizer():
 
     endpoint = OpenAI(
         base_url=os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"),
-        api_key=os.environ.get("OPENAI_API_KEY") or "dummy", max_retries=0)
+        api_key=os.environ.get("OPENAI_API_KEY") or "dummy",
+        max_retries=0,
+    )
     effort = os.environ.get("AGORA_SUMMARY_REASONING_EFFORT")
 
     def summarize(request: str) -> dict:
-        call = {"model": MODEL,
-                "messages": context.summary_messages(request),
-                "temperature": 0.0,
-                "max_tokens": policy.SUMMARY_MAX_TOKENS}
+        call = {
+            "model": MODEL,
+            "messages": context.summary_messages(request),
+            "temperature": 0.0,
+            "max_tokens": policy.SUMMARY_MAX_TOKENS,
+        }
         if effort:
             # vLLM extension; the OpenAI SDK sends it under extra_body.
-            call["extra_body"] = {
-                "chat_template_kwargs": {"reasoning_effort": effort}}
+            call["extra_body"] = {"chat_template_kwargs": {"reasoning_effort": effort}}
         try:
-            reply = endpoint.chat.completions.create(
-                **call, timeout=REQUEST_TIMEOUT_S)
+            reply = endpoint.chat.completions.create(**call, timeout=REQUEST_TIMEOUT_S)
         except (BadRequestError, UnprocessableEntityError) as exc:
             if "extra_body" not in call:
                 raise
-            print(f"warning: endpoint rejected chat_template_kwargs: {exc}; "
-                  "retrying without it", file=sys.stderr)
+            print(
+                f"warning: endpoint rejected chat_template_kwargs: {exc}; "
+                "retrying without it",
+                file=sys.stderr,
+            )
             del call["extra_body"]
-            reply = endpoint.chat.completions.create(
-                **call, timeout=REQUEST_TIMEOUT_S)
+            reply = endpoint.chat.completions.create(**call, timeout=REQUEST_TIMEOUT_S)
         choice = reply.choices[0]
         # A checkpoint cut at the output cap omits its newest findings, so the
         # harness treats it as a failed summary and falls back.
-        return {"content": choice.message.content or "",
-                "usage": reply.usage.model_dump() if reply.usage else {},
-                "truncated": choice.finish_reason == "length"}
+        return {
+            "content": choice.message.content or "",
+            "usage": reply.usage.model_dump() if reply.usage else {},
+            "truncated": choice.finish_reason == "length",
+        }
 
     return summarize
 
@@ -345,11 +403,10 @@ def _notes() -> str | None:
     if not root:
         return None
     try:
-        text = (Path(root) / "notes.md").read_text(encoding="utf-8",
-                                                   errors="replace")
+        text = (Path(root) / "notes.md").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return text[:policy.NOTES_CHARS] or None
+    return text[: policy.NOTES_CHARS] or None
 
 
 def _context(task: tasks.Task) -> tools.Context:
@@ -358,7 +415,8 @@ def _context(task: tasks.Task) -> tools.Context:
     return tools.Context(
         domain=task.domain,
         data_dir=Path(os.environ.get("AGORA_DATA") or tasks.DATA_DIR),
-        index_dir=Path(os.environ.get("AGORA_INDEX") or tools.INDEX_DIR))
+        index_dir=Path(os.environ.get("AGORA_INDEX") or tools.INDEX_DIR),
+    )
 
 
 def _tool_calls(messages: list[dict]) -> list[dict]:
@@ -372,8 +430,11 @@ def _tool_calls(messages: list[dict]) -> list[dict]:
         waiting = []  # results always follow their reply
         for call in message.get("tool_calls") or []:
             function = call.get("function") or {}
-            record = {"name": function.get("name"),
-                      "arguments": function.get("arguments"), "output": None}
+            record = {
+                "name": function.get("name"),
+                "arguments": function.get("arguments"),
+                "output": None,
+            }
             calls.append(record)
             waiting.append(record)
     return calls
@@ -415,8 +476,11 @@ def _already_answered(out: Path) -> bool:
         answer = (out / "answer.txt").read_text(encoding="utf-8").strip()
     except OSError:
         return False
-    return (trajectory.get("status") == "ok" and bool(answer)
-            and answer.upper() != "UNKNOWN")
+    return (
+        trajectory.get("status") == "ok"
+        and bool(answer)
+        and answer.upper() != "UNKNOWN"
+    )
 
 
 def _retrieval_stats() -> dict:
@@ -442,9 +506,16 @@ def _reset_retrieval_stats() -> None:
         pass
 
 
-def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
-             ctx: tools.Context | None = None, summarize=None,
-             notes=None, count=None) -> dict:
+def run_task(
+    task: tasks.Task,
+    out_dir,
+    trial: int = 0,
+    client=None,
+    ctx: tools.Context | None = None,
+    summarize=None,
+    notes=None,
+    count=None,
+) -> dict:
     """One episode; always leaves ``trajectory.json`` (unless skipped)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -457,9 +528,17 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
     answer_path = out / "answer.txt"
     if _already_answered(out):
         log("skipped", task=task.id, trial=trial)
-        return {"task": task.id, "trial": trial, "status": "skipped",
-                "answered": True, "stop_reason": "answer", "infra_error": None,
-                "retries": 0, "turns": 0, "usage": {"total_tokens": 0}}
+        return {
+            "task": task.id,
+            "trial": trial,
+            "status": "skipped",
+            "answered": True,
+            "stop_reason": "answer",
+            "infra_error": None,
+            "retries": 0,
+            "turns": 0,
+            "usage": {"total_tokens": 0},
+        }
     scratch = out / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
     _reset_retrieval_stats()
@@ -469,21 +548,34 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
     usage_reports: list[dict] = []  # the error path has no graph state
     history: list[dict] = []  # the whole episode, unlike the compacted state
     seen: set = set()
-    log("run_start", task=task.id, query=task.query, system=prompts.SYSTEM,
-        model=MODEL, trial=trial, max_turns=policy.MAX_TURNS,
-        max_tokens=policy.MAX_TOKENS, context_window=policy.CONTEXT_WINDOW,
+    log(
+        "run_start",
+        task=task.id,
+        query=task.query,
+        system=prompts.SYSTEM,
+        model=MODEL,
+        trial=trial,
+        max_turns=policy.MAX_TURNS,
+        max_tokens=policy.MAX_TOKENS,
+        context_window=policy.CONTEXT_WINDOW,
         context_tokens=policy.CONTEXT_TOKENS,
-        keep_recent_tokens=policy.KEEP_RECENT_TOKENS)
+        keep_recent_tokens=policy.KEEP_RECENT_TOKENS,
+    )
 
     turn = 0
 
-    def model(messages: list[dict], specs: list[dict],
-              force: str | None = None) -> dict:
+    def model(
+        messages: list[dict], specs: list[dict], force: str | None = None
+    ) -> dict:
         nonlocal turn
         turn += 1
-        log("model_request", turn=turn, messages=messages,
+        log(
+            "model_request",
+            turn=turn,
+            messages=messages,
             tools=[(spec.get("function") or {}).get("name") for spec in specs],
-            force=force)
+            force=force,
+        )
         if not history:
             history.extend(messages)  # system + task, once
         # A tool result reaches the model on the next call, compacted later.
@@ -492,20 +584,22 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
         try:
             reply = dict(client(messages, specs, force=force))
         except BaseException as exc:
-            log("model_error", turn=turn,
-                error=f"{type(exc).__name__}: {exc}")
+            log("model_error", turn=turn, error=f"{type(exc).__name__}: {exc}")
             raise
         # Keep usage on the reply: graph._add_usage() reads it for the anchor
         # and the trajectory total, then removes it from the replayed message.
         report = reply.get("usage")
         if isinstance(report, dict) and report:
             usage_reports.append(dict(report))
-        log("model_reply", turn=turn,
+        log(
+            "model_reply",
+            turn=turn,
             elapsed_s=round(time.monotonic() - request_started, 3),
-            content=reply.get("content"), tool_calls=reply.get("tool_calls"),
-            usage=report)
-        history.append({key: value for key, value in reply.items()
-                        if key != "usage"})
+            content=reply.get("content"),
+            tool_calls=reply.get("tool_calls"),
+            usage=report,
+        )
+        history.append({key: value for key, value in reply.items() if key != "usage"})
         return reply
 
     original_dispatch = tools.dispatch
@@ -520,15 +614,18 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
             raise
         log("tool_result", name=name, result=str(result))
         after = _retrieval_stats()
-        if (int(after.get("rerank_fallbacks") or 0)
-                > int(before.get("rerank_fallbacks") or 0)):
-            message = str(after.get("last_rerank_error")
-                          or "reranker unavailable")
-            print(f"warning: rerank fallback: {message}", file=sys.stderr,
-                  flush=True)
-            log("rerank_fallback", name=name, error=message,
+        if int(after.get("rerank_fallbacks") or 0) > int(
+            before.get("rerank_fallbacks") or 0
+        ):
+            message = str(after.get("last_rerank_error") or "reranker unavailable")
+            print(f"warning: rerank fallback: {message}", file=sys.stderr, flush=True)
+            log(
+                "rerank_fallback",
+                name=name,
+                error=message,
                 calls=after.get("rerank_calls"),
-                fallbacks=after.get("rerank_fallbacks"))
+                fallbacks=after.get("rerank_fallbacks"),
+            )
         return result
 
     tools.dispatch = dispatch
@@ -541,8 +638,14 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
     compactions: list[dict] = []
     drift: list[dict] = []
     try:
-        state = graph.run(task.query, model, ctx or _context(task),
-                          summarize=summarize, notes=notes, count=count)
+        state = graph.run(
+            task.query,
+            model,
+            ctx or _context(task),
+            summarize=summarize,
+            notes=notes,
+            count=count,
+        )
         status, error, infra_error = "ok", None, None
         turns, answer = state["turns"], state.get("answer")
         compactions = state.get("compactions") or []
@@ -578,8 +681,11 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
     wall_time = round(time.monotonic() - started, 3)
 
     tool_calls = _tool_calls(history)
-    answered = (status == "ok" and answer is not None
-                and any(call["name"] == "answer" for call in tool_calls))
+    answered = (
+        status == "ok"
+        and answer is not None
+        and any(call["name"] == "answer" for call in tool_calls)
+    )
     if not answered:
         # No answer tool call means no submission, even if a candidate harness
         # left assistant text in the state.
@@ -591,8 +697,11 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
         stop_reason = "error"
     elif turns >= policy.MAX_TURNS:
         stop_reason = "max_turns"
-    elif (last.get("role") == "assistant" and not last.get("tool_calls")
-          and not str(last.get("content") or "").strip()):
+    elif (
+        last.get("role") == "assistant"
+        and not last.get("tool_calls")
+        and not str(last.get("content") or "").strip()
+    ):
         stop_reason = "empty_turn"
     elif last.get("role") == "assistant" and last.get("content"):
         stop_reason = "text_reply"
@@ -603,8 +712,17 @@ def run_task(task: tasks.Task, out_dir, trial: int = 0, client=None,
 
     usage.setdefault("total_tokens", 0)
     retrieval = _retrieval_stats()
-    log("final", status=status, answered=answered, turns=turns, answer=answer,
-        usage=usage, retries=retries, error=error, retrieval=retrieval)
+    log(
+        "final",
+        status=status,
+        answered=answered,
+        turns=turns,
+        answer=answer,
+        usage=usage,
+        retries=retries,
+        error=error,
+        retrieval=retrieval,
+    )
     trajectory = {
         "task": task.id,
         "domain": task.domain,
@@ -656,12 +774,21 @@ def main(argv: list[str] | None = None) -> int:
     # process environment so the python tool cannot read it.
     summarize = _summarizer()
     count = _token_counter()
-    trajectory = run_task(task, args.out, args.trial, client=_client(),
-                          ctx=_context(task), summarize=summarize,
-                          notes=_notes, count=count)
-    print(f"{trajectory['status']}: {task.id} -> {args.out} "
-          f"({trajectory['turns']} turns, "
-          f"{trajectory['usage']['total_tokens']} tokens)")
+    trajectory = run_task(
+        task,
+        args.out,
+        args.trial,
+        client=_client(),
+        ctx=_context(task),
+        summarize=summarize,
+        notes=_notes,
+        count=count,
+    )
+    print(
+        f"{trajectory['status']}: {task.id} -> {args.out} "
+        f"({trajectory['turns']} turns, "
+        f"{trajectory['usage']['total_tokens']} tokens)"
+    )
     return 0 if trajectory["status"] in {"ok", "skipped"} else 1
 
 

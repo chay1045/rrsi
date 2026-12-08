@@ -31,6 +31,7 @@ Scoring (normalized, cross-task-comparable):
 score_max is the 4th return value when it looks like a max (numeric, >= score,
 > 1), else falls back to a rubric parse, else 100.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -53,8 +54,10 @@ def _tail(text: str, limit: int = 12000) -> str:
 
 def _write_json(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str) + "\n",
-                    encoding="utf-8")
+    path.write_text(
+        json.dumps(obj, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
 
 
 @contextlib.contextmanager
@@ -107,8 +110,10 @@ def _load_payload(candidate_path: Path) -> dict[str, Any]:
                     val = ast.literal_eval(node.value)  # literals only — safe
                     if isinstance(val, dict):
                         return val
-    raise ValueError("candidate must define a LITERAL dict named PAYLOAD "
-                     "(no imports/calls/file I/O; literal values only)")
+    raise ValueError(
+        "candidate must define a LITERAL dict named PAYLOAD "
+        "(no imports/calls/file I/O; literal values only)"
+    )
 
 
 def _normalize_payload(section: dict[str, Any]) -> dict[str, Any]:
@@ -149,7 +154,14 @@ def _rubric_max(benchmark_dir: Path) -> float | None:
         p = benchmark_dir / name
         if not p.is_file():
             continue
-        nums = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*(?:points|pts|分)", p.read_text("utf-8", "ignore"), re.I)]
+        nums = [
+            float(x)
+            for x in re.findall(
+                r"(\d+(?:\.\d+)?)\s*(?:points|pts|分)",
+                p.read_text("utf-8", "ignore"),
+                re.I,
+            )
+        ]
         if nums:
             return sum(nums) if len(nums) > 1 else nums[0]
     return None
@@ -180,10 +192,15 @@ def main() -> int:
     metrics_out = Path(args.metrics_out)
     metrics_out = metrics_out if metrics_out.is_absolute() else (bdir / metrics_out)
     artifacts_out = Path(args.artifacts_out)
-    artifacts_out = artifacts_out if artifacts_out.is_absolute() else (bdir / artifacts_out)
+    artifacts_out = (
+        artifacts_out if artifacts_out.is_absolute() else (bdir / artifacts_out)
+    )
 
     metrics: dict[str, Any] = {"combined_score": 0.0, "valid": 0.0}
-    artifacts: dict[str, Any] = {"candidate_path": str(cand), "benchmark_dir": str(bdir)}
+    artifacts: dict[str, Any] = {
+        "candidate_path": str(cand),
+        "benchmark_dir": str(bdir),
+    }
 
     try:
         payload = _normalize_payload(_load_payload(cand))
@@ -196,7 +213,11 @@ def main() -> int:
 
         resp = out_mod.Response_structure(**payload)
         sout, serr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(sout), contextlib.redirect_stderr(serr), _pushd(bdir):
+        with (
+            contextlib.redirect_stdout(sout),
+            contextlib.redirect_stderr(serr),
+            _pushd(bdir),
+        ):
             ret = eval_mod.evaluate_llm_response(resp)
 
         passed, details, score, fourth = (list(ret) + [None] * 4)[:4]
@@ -211,17 +232,30 @@ def main() -> int:
             "raw_score": score_f,
             "score_max": score_max,
         }
-        artifacts.update({
-            "details": details, "raw_return": [str(passed), str(score), str(fourth)],
-            "eval_stdout": _tail(sout.getvalue()), "eval_stderr": _tail(serr.getvalue()),
-        })
+        artifacts.update(
+            {
+                "details": details,
+                "raw_return": [str(passed), str(score), str(fourth)],
+                "eval_stdout": _tail(sout.getvalue()),
+                "eval_stderr": _tail(serr.getvalue()),
+            }
+        )
     except Exception as exc:  # noqa: BLE001
-        metrics = {"combined_score": 0.0, "valid": 0.0, "error": f"{type(exc).__name__}: {exc}"}
+        metrics = {
+            "combined_score": 0.0,
+            "valid": 0.0,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
         artifacts["traceback"] = _tail(traceback.format_exc())
 
     _write_json(metrics_out, metrics)
     _write_json(artifacts_out, artifacts)
-    print(json.dumps({k: metrics.get(k) for k in ("combined_score", "valid", "passed", "error")}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {k: metrics.get(k) for k in ("combined_score", "valid", "passed", "error")},
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

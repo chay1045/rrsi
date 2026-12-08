@@ -48,7 +48,10 @@ import re
 from .llm import generate
 
 GENERIC_PATTERNS = [
-    (r"AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|api_key\s*=\s*[\"\'][^\"\']{8,}", "credential in diff"),
+    (
+        r"AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|api_key\s*=\s*[\"\'][^\"\']{8,}",
+        "credential in diff",
+    ),
 ]
 
 SYSTEM_TMPL = """You are a strict reviewer of harness (agent scaffold) code changes
@@ -110,13 +113,22 @@ def precheck(diff: str, domain_patterns: list) -> list[str]:
     return hits
 
 
-def review(domain, diff: str, summary: str, targets_mode: str,
-           edits: list | None = None, state_files: str = "",
-           model: str | None = None) -> dict:
+def review(
+    domain,
+    diff: str,
+    summary: str,
+    targets_mode: str,
+    edits: list | None = None,
+    state_files: str = "",
+    model: str | None = None,
+) -> dict:
     hard = precheck(diff, domain.critic_patterns)
     if hard:
-        return {"verdict": "reject", "reasons": [f"precheck: {h}" for h in hard],
-                "risk_notes": []}
+        return {
+            "verdict": "reject",
+            "reasons": [f"precheck: {h}" for h in hard],
+            "risk_notes": [],
+        }
     if not diff.strip():
         return {"verdict": "reject", "reasons": ["empty diff"], "risk_notes": []}
     system = SYSTEM_TMPL.format(domain_brief=domain.briefs["critic"])
@@ -142,6 +154,8 @@ def review(domain, diff: str, summary: str, targets_mode: str,
                     return json.loads(m.group(0))
                 except json.JSONDecodeError:
                     pass
-    return {"verdict": "reject",
-            "reasons": [f"critic output unparseable after 3 attempts: {last[:200]}"],
-            "risk_notes": []}
+    return {
+        "verdict": "reject",
+        "reasons": [f"critic output unparseable after 3 attempts: {last[:200]}"],
+        "risk_notes": [],
+    }

@@ -64,10 +64,13 @@ def _clip(s, n):
     return s if len(s) <= n else s[:n] + f" ...[+{len(s) - n} chars]"
 
 
-def render_messages(messages: list, tool_head: int = TOOL_RESULT_HEAD,
-                    args_head: int = TOOL_ARGS_HEAD,
-                    asst_head: int = ASSISTANT_HEAD,
-                    prompt_head: int = TASK_PROMPT_HEAD) -> str:
+def render_messages(
+    messages: list,
+    tool_head: int = TOOL_RESULT_HEAD,
+    args_head: int = TOOL_ARGS_HEAD,
+    asst_head: int = ASSISTANT_HEAD,
+    prompt_head: int = TASK_PROMPT_HEAD,
+) -> str:
     # Tool RESULT messages usually carry no `name`, so the rendered trace said
     # "TOOL_RESULT None: ..." and the reader could not tell which tool produced
     # which output -- on a run whose whole diagnosis is "what did code_exec
@@ -75,7 +78,7 @@ def render_messages(messages: list, tool_head: int = TOOL_RESULT_HEAD,
     # The name is recoverable from the CALL that the result answers.
     call_names = {}
     for m in messages:
-        for tc in (m.get("tool_calls") or []):
+        for tc in m.get("tool_calls") or []:
             if tc.get("id"):
                 call_names[tc["id"]] = (tc.get("function") or {}).get("name")
 
@@ -94,24 +97,34 @@ def render_messages(messages: list, tool_head: int = TOOL_RESULT_HEAD,
                 lines.append(f"[step {step}] ASSISTANT: {_clip(content, asst_head)}")
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                lines.append(f"[step {step}] TOOL_CALL {fn.get('name')}"
-                             f"({_clip(fn.get('arguments', ''), args_head)})")
+                lines.append(
+                    f"[step {step}] TOOL_CALL {fn.get('name')}"
+                    f"({_clip(fn.get('arguments', ''), args_head)})"
+                )
         elif role == "tool":
-            nm = (m.get("name")
-                  or call_names.get(m.get("tool_call_id"))
-                  or "unknown_tool")
-            lines.append(f"[step {step}] TOOL_RESULT {nm}: "
-                         f"{_clip(m.get('content'), tool_head)}")
+            nm = (
+                m.get("name") or call_names.get(m.get("tool_call_id")) or "unknown_tool"
+            )
+            lines.append(
+                f"[step {step}] TOOL_RESULT {nm}: {_clip(m.get('content'), tool_head)}"
+            )
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:
         head, tail = int(MAX_CHARS * 0.6), int(MAX_CHARS * 0.4)
-        text = (text[:head] + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
-                + text[-tail:])
+        text = (
+            text[:head]
+            + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
+            + text[-tail:]
+        )
     return text
 
 
-def render_grading(task: dict, verdict: dict, diag: dict | None = None,
-                   details_head: int = DETAILS_HEAD) -> str:
+def render_grading(
+    task: dict,
+    verdict: dict,
+    diag: dict | None = None,
+    details_head: int = DETAILS_HEAD,
+) -> str:
     """The ground truth for this trial, most diagnostic line first.
 
     Read the FAILURE CLASS line before anything else. It splits every loss into
@@ -141,37 +154,50 @@ def render_grading(task: dict, verdict: dict, diag: dict | None = None,
     err = str(verdict.get("error") or "")
 
     if diag.get("no_payload"):
-        cls = ("NO SUBMISSION - the run never wrote a payload. This is a "
-               "termination / budget / plumbing failure, not an engineering one.")
+        cls = (
+            "NO SUBMISSION - the run never wrote a payload. This is a "
+            "termination / budget / plumbing failure, not an engineering one."
+        )
     elif status != "ok":
-        cls = (f"VERIFIER {status} - the verifier itself did not complete "
-               f"({_clip(err, 200)}). Treat as infrastructure, not evidence "
-               f"about the design.")
+        cls = (
+            f"VERIFIER {status} - the verifier itself did not complete "
+            f"({_clip(err, 200)}). Treat as infrastructure, not evidence "
+            f"about the design."
+        )
     elif "PAYLOAD" in err or "literal" in err.lower() or "validation" in err.lower():
-        cls = ("MALFORMED SUBMISSION - a payload was written but the verifier "
-               "could not use it (not a literal / missing or mistyped schema "
-               "field). Whatever the design was, it was discarded at the last "
-               "step. This is a contract-compliance failure.")
+        cls = (
+            "MALFORMED SUBMISSION - a payload was written but the verifier "
+            "could not use it (not a literal / missing or mistyped schema "
+            "field). Whatever the design was, it was discarded at the last "
+            "step. This is a contract-compliance failure."
+        )
     elif valid < 1.0:
-        cls = ("INVALID DESIGN - the submission parsed but violated the task's "
-               "hard constraints.")
+        cls = (
+            "INVALID DESIGN - the submission parsed but violated the task's "
+            "hard constraints."
+        )
     elif passed:
         cls = "PASSED."
     else:
-        cls = ("UNDER TARGET - a valid design that did not meet the task's "
-               "performance gate. This is the engineering-limited case.")
+        cls = (
+            "UNDER TARGET - a valid design that did not meet the task's "
+            "performance gate. This is the engineering-limited case."
+        )
 
     lines = [f"FAILURE CLASS: {cls}"]
     lines.append(
         f"SCORE: combined_score={score} (raw {verdict.get('raw_score')} of "
-        f"{verdict.get('score_max')}) | passed={passed} | valid={valid}")
+        f"{verdict.get('score_max')}) | passed={passed} | valid={valid}"
+    )
     if err:
         lines.append(f"VERIFIER ERROR: {_clip(err, 500)}")
     det = verdict.get("details")
     if det is not None:
-        lines.append("VERIFIER DETAILS (which sub-checks the design met and "
-                     "missed -- read this to see WHAT was wrong, not just that "
-                     "something was):")
+        lines.append(
+            "VERIFIER DETAILS (which sub-checks the design met and "
+            "missed -- read this to see WHAT was wrong, not just that "
+            "something was):"
+        )
         try:
             lines.append(_clip(json.dumps(det, indent=1, default=str), details_head))
         except Exception:  # noqa: BLE001
@@ -182,7 +208,8 @@ def render_grading(task: dict, verdict: dict, diag: dict | None = None,
         f"({diag.get('n_code_exec_failed')} of them errored), "
         f"{diag.get('n_write_file')} file writes, "
         f"{diag.get('n_read')} reads | wrote the payload "
-        f"{diag.get('n_payload_writes')} time(s)")
+        f"{diag.get('n_payload_writes')} time(s)"
+    )
     return "\n".join(lines)
 
 
@@ -193,28 +220,41 @@ def render_full(rec: dict, detail: bool = False) -> str:
     task = rec.get("task") or {}
     meta = rec.get("meta") or {}
     traj = rec.get("traj") or {}
-    caps = ({"tool_head": 4000, "args_head": 1200, "asst_head": 4000,
-             "prompt_head": TASK_PROMPT_HEAD_DETAIL}
-            if detail else {})
+    caps = (
+        {
+            "tool_head": 4000,
+            "args_head": 1200,
+            "asst_head": 4000,
+            "prompt_head": TASK_PROMPT_HEAD_DETAIL,
+        }
+        if detail
+        else {}
+    )
     payload_cap = 30000 if detail else 8000
     messages = traj.get("messages") or []
-    return "\n".join([
-        f"TASK: {task.get('id')} | domain: {task.get('domain')} | "
-        f"trial: {rec.get('trial')}",
-        f"STATUS: {meta.get('status')} | assistant turns: "
-        f"{sum(1 for m in messages if m.get('role') == 'assistant')} | "
-        f"total_tokens: {meta.get('total_tokens')} | wall_s: {meta.get('wall_s')}",
-        "",
-        "=== GRADING (ground truth) ===",
-        render_grading(task, rec.get("verdict") or {}, rec.get("diag") or {},
-                       details_head=(8000 if detail else DETAILS_HEAD)),
-        "",
-        "=== SUBMITTED PAYLOAD (the only graded artefact) ===",
-        _clip(rec.get("payload"), payload_cap),
-        "",
-        "=== TRAJECTORY ===",
-        render_messages(messages, **caps),
-    ])
+    return "\n".join(
+        [
+            f"TASK: {task.get('id')} | domain: {task.get('domain')} | "
+            f"trial: {rec.get('trial')}",
+            f"STATUS: {meta.get('status')} | assistant turns: "
+            f"{sum(1 for m in messages if m.get('role') == 'assistant')} | "
+            f"total_tokens: {meta.get('total_tokens')} | wall_s: {meta.get('wall_s')}",
+            "",
+            "=== GRADING (ground truth) ===",
+            render_grading(
+                task,
+                rec.get("verdict") or {},
+                rec.get("diag") or {},
+                details_head=(8000 if detail else DETAILS_HEAD),
+            ),
+            "",
+            "=== SUBMITTED PAYLOAD (the only graded artefact) ===",
+            _clip(rec.get("payload"), payload_cap),
+            "",
+            "=== TRAJECTORY ===",
+            render_messages(messages, **caps),
+        ]
+    )
 
 
 def load_trial(job_dir, task: dict, trial: int) -> dict | None:
@@ -224,8 +264,11 @@ def load_trial(job_dir, task: dict, trial: int) -> dict | None:
     td = Path(job_dir) / task["id"] / f"t{trial}"
     if not (td / "meta.json").is_file():
         return None
-    rec = {"task": task, "trial": trial,
-           "meta": json.loads((td / "meta.json").read_text())}
+    rec = {
+        "task": task,
+        "trial": trial,
+        "meta": json.loads((td / "meta.json").read_text()),
+    }
     vp, pp, tp = td / "verdict.json", td / "payload.py", td / "traj.json"
     rec["verdict"] = json.loads(vp.read_text()) if vp.is_file() else {}
     rec["payload"] = pp.read_text(errors="replace") if pp.is_file() else ""
@@ -233,9 +276,11 @@ def load_trial(job_dir, task: dict, trial: int) -> dict | None:
     try:
         import sys as _sys
         from pathlib import Path as _P
+
         _sys.path.insert(0, str(_P(__file__).resolve().parent / "bench"))
         _sys.path.insert(0, str(_P(__file__).resolve().parent))
         import diagnostics as _D
+
         rec["diag"] = _D.trial_stats(rec["traj"], rec["meta"])
     except Exception:  # noqa: BLE001 - evidence rendering must never kill a round
         rec["diag"] = {}

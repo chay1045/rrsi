@@ -31,7 +31,8 @@ def test_parse_comments_export_and_quotes():
         "SINGLE='literal $HOME'\n"
         'DOUBLE="line\\nbreak"\n'
         'PATHY="C:\\\\tmp"\n'
-        "EMPTY=\n")
+        "EMPTY=\n"
+    )
     assert parsed["PLAIN"] == "value"
     assert parsed["SPACED"] == "two words"
     assert parsed["SINGLE"] == "literal $HOME"
