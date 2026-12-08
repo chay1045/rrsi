@@ -11,6 +11,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import numpy as np
+import openpyxl
 import pytest
 
 AGORA = Path(__file__).resolve().parents[1] / "domains" / "agora"
@@ -84,6 +85,26 @@ class NanEmbedder(FakeEmbedder):
         return np.full((len(texts), build.DIMS), np.nan, dtype=np.float32)
 
 
+def _small_workbook(path: Path) -> Path:
+    """Four sheets: header binding, a misaligned header, a tiny and a text sheet."""
+    wb = openpyxl.Workbook()
+    data = wb.active
+    data.title = "Data"
+    for row in (("Title",), ("Unit",), ("Country", 2019, 2020),
+                (None, "First quarter", None),
+                ("France", 1.2, 1.3), ("Germany", 0.4, 0.5)):
+        data.append(row)
+    blocks = wb.create_sheet("Blocks")
+    for row in (("Group", "Label"), ("North", "FY2023"), (None, None, 3.5, 4.5)):
+        blocks.append(row)
+    wb.create_sheet("Tiny").append(("lonely text",))
+    notes = wb.create_sheet("Notes")
+    for row in (("note one", "alpha"), ("note two", "beta"), ("note three", "gamma")):
+        notes.append(row)
+    wb.save(path)
+    return path
+
+
 def test_build_domain_chunks_and_fts(tmp_path):
     tokenizer = WordTokenizer()
     docs = tmp_path / "docs"
@@ -105,13 +126,15 @@ def test_build_domain_chunks_and_fts(tmp_path):
     assert re.fullmatch(r"[0-9a-f]{64}", key)
     con = sqlite3.connect(db)
     rows = con.execute(
-        "SELECT doc_path, line_start, line_end, heading_path, text FROM chunks").fetchall()
+        "SELECT doc_path, line_start, line_end, heading_path, text, sheet, row,"
+        " row_end FROM chunks").fetchall()
 
     md = [r for r in rows if r[0].endswith("/a.md")]
     sizes = [build.n_tokens(r[4], tokenizer) for r in md]
     assert md and max(sizes) <= build.MAX_TOK
     assert max(sizes) >= build.MIN_TOK
     assert all(r[1] <= r[2] for r in md)
+    assert all(r[5:8] == (None, None, None) for r in rows if r[0].endswith(".md"))
     assert md[0][1] == 1 and md[0][3].startswith("a > Intro")
     assert md[0][2] < md[-1][2]  # line ranges advance through the file
     assert con.execute(
@@ -122,10 +145,11 @@ def test_build_domain_chunks_and_fts(tmp_path):
         " ON c.chunk_id = f.rowid WHERE chunks_fts MATCH 'zebra'").fetchall()
     assert len(hit) == 1 and hit[0][0].endswith("/a.md")
 
-    # table rows are flattened as "col: value" and searchable by number
+    # table rows bind the header labels to the values and carry their address
     csv_rows = [r for r in rows if r[0].endswith("/t.csv")]
     assert len(csv_rows) == 1 and csv_rows[0][1:3] == (1, 2)
-    assert "B: 12345.678" in csv_rows[0][4]
+    assert csv_rows[0][5:8] == (None, 1, 2)
+    assert "year: 2024 | value: 12345.678" in csv_rows[0][4]
 
     # a CJK term is findable mid-run, and separator/page-number text is not its
     # own chunk; no chunk is only punctuation
@@ -135,6 +159,90 @@ def test_build_domain_chunks_and_fts(tmp_path):
     assert len(cjk) == 1 and "动力电池储能" in cjk[0][0]
     assert all(any(ch.isalnum() for ch in r[4]) for r in rows)
     assert not any(r[4].strip() in {"---", "114"} for r in rows)
+
+
+def test_xlsx_chunks_carry_sheet_and_row(tmp_path):
+    tokenizer = WordTokenizer()
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    path = _small_workbook(root / "t.xlsx")
+
+    build.build_domain("Test Domain", docs, tmp_path / "index", tokenizer=tokenizer)
+    con = sqlite3.connect(tmp_path / "index" / "test-domain.sqlite")
+    try:
+        rows = con.execute(
+            "SELECT sheet, row, row_end, text FROM chunks WHERE doc_path LIKE ?",
+            ("%/t.xlsx",)).fetchall()
+    finally:
+        con.close()
+
+    data = [r for r in rows if r[0] == "Data"]
+    assert len(data) == 1
+    assert data[0][1:3] == (1, 6)
+    assert "Country: France | 2019: 1.2 | 2020: 1.3" in data[0][3]
+
+    # The title and unit rows do not stop the search; row 5 binds the header line.
+    rendered = {number: text for _, number, text in build.table_rows(path, "Data")}
+    assert rendered[5] == "Country: France | 2019: 1.2 | 2020: 1.3"
+
+    # A text row above numbers in other columns is not a header (MLIT case).
+    blocks = next(r[3] for r in rows if r[0] == "Blocks")
+    assert "A: Group | B: Label" in blocks
+    assert "C: 3.5 | D: 4.5" in blocks
+    notes = next(r[3] for r in rows if r[0] == "Notes")
+    assert "A: " in notes
+
+    # Two header lines merge top line first; an unlabeled column keeps its letter.
+    assert build.header_labels(
+        [("Average", 2012, 2013), ("1997-07", "Fourth quarter", None)]
+    ) == ["Average 1997-07", "2012 Fourth quarter", "2013"]
+
+
+def test_table_chunks_stay_inside_one_sheet(tmp_path):
+    tokenizer = WordTokenizer()
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    path = _small_workbook(root / "t.xlsx")
+
+    build.build_domain("Test Domain", docs, tmp_path / "index", tokenizer=tokenizer)
+    con = sqlite3.connect(tmp_path / "index" / "test-domain.sqlite")
+    try:
+        rows = con.execute(
+            "SELECT line_start, line_end, sheet, row, row_end, text FROM chunks"
+            " WHERE doc_path LIKE ?", ("%/t.xlsx",)).fetchall()
+    finally:
+        con.close()
+
+    rendered: dict[str, set[str]] = {}
+    for sheet, _, text in build.table_rows(path):
+        rendered.setdefault(sheet, set()).add(text)
+
+    assert {r[2] for r in rows} == {"Data", "Blocks", "Tiny", "Notes"}
+    # Tiny is smaller than STRAY_TOK but still gets its own chunk.
+    assert sum(1 for r in rows if r[2] == "Tiny") == 1
+    for line_start, line_end, sheet, row, row_end, text in rows:
+        assert line_start <= line_end and row <= row_end
+        assert set(text.split("\n\n")) <= rendered[sheet]
+
+
+def test_csv_multiline_cell_is_one_record(tmp_path):
+    tokenizer = WordTokenizer()
+    path = tmp_path / "t.csv"
+    path.write_text('year,note\n2024,"line one\nline two"\n2025,plain\n',
+                    encoding="utf-8")
+
+    units = list(build._csv_units(path))
+
+    assert [unit.row for unit in units] == [1, 2, 3]
+    assert units[1].line_start == units[1].line_end == 2
+    # One number per record: the header rule keeps the column letters.
+    assert units[1].text == "A: 2024 | B: line one line two"
+
+    ch = build.chunks(units, tokenizer)
+    assert len(ch) == 1 and ch[0].sheet is None
+    assert (ch[0].row, ch[0].row_end) == (1, 3)
 
 
 def test_fit_terminates_when_trailing_tokens_share_an_offset():

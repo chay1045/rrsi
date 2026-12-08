@@ -28,15 +28,17 @@ the tool path keeps the default 1:1 weights.
 For every task, retrieve the top-``k`` chunks (``--k``, default 10) and score:
 
     recall_file@d    a retrieved chunk's doc_path is one of the task's reference_files
-    recall_region@d  ... and the chunk's line range overlaps the gold page range
+    recall_region@d  ... and the chunk's line range (or, for a table with a row
+                     range, its worksheet row) overlaps the gold range
     MRR@d            mean reciprocal rank of the first gold-file chunk
 
 ``d`` is 5 and the requested ``--k``.
 
 Gold pages become line ranges through the ``<!-- pages a-b -->`` markers Agora's
-parser left in the markdown. A reference with no page range (every xlsx/csv, some
-md) is a whole-document hit; a paged reference to a file without markers falls
-back to the same and the report says so.
+parser left in the markdown; a paged reference to a file without markers falls
+back to whole-document hits. A paged xlsx/csv reference is a row/record range
+when the index has the address columns, and an xlsx/csv reference with no range
+is excluded from ``recall_region`` (``recall_file`` still counts it).
 """
 
 from __future__ import annotations
@@ -70,6 +72,8 @@ RRF_PREFIX = "hybrid (RRF "
 PAGE = re.compile(r"<!-- pages (\d+)-(\d+) -->")
 
 WHOLE_DOC = [(1, 1 << 60)]
+NO_REGION = 0  # Not a rank (ranks start at 1): no reference of the task
+               # has a scoreable region. Excluded from recall_region.
 
 
 def page_spans(text: str) -> list[tuple[int, int, int, int]]:
@@ -89,38 +93,99 @@ def page_spans(text: str) -> list[tuple[int, int, int, int]]:
 
 def region_lines(doc_path: str, page_start: int | None, page_end: int | None,
                  cache: dict[str, list[tuple[int, int, int, int]]]) -> list[tuple[int, int]]:
-    """Line ranges of a gold page range; whole doc when pages cannot be mapped."""
+    """Line ranges of a gold reference.
+
+    md with pages: the page-marker ranges, or the whole document when the file
+    has no marker or cannot be read. md without pages: the whole document.
+    xlsx/csv with pages: ``[(page_start, page_end)]`` as one row/record range.
+    xlsx/csv without pages: ``[]`` (not scoreable). Any other suffix keeps the
+    old whole-document fallback.
+    """
+    suffix = Path(doc_path).suffix.lower()
+    if suffix in {".xlsx", ".csv"}:
+        if page_start is None:
+            return []
+        return [(page_start, page_end if page_end is not None else page_start)]
+    if suffix != ".md":
+        return WHOLE_DOC
     if page_start is None:
         return WHOLE_DOC
     if doc_path not in cache:
         path = build.DATA_DIR / doc_path
-        text = path.read_text(encoding="utf-8", errors="replace") if path.suffix == ".md" else ""
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            cache[doc_path] = []
+            return WHOLE_DOC
         cache[doc_path] = page_spans(text)
     spans = cache[doc_path]
     if not spans:
         return WHOLE_DOC
+    last_page = page_end if page_end is not None else page_start
     return [(first, last) for start, end, first, last in spans
-            if start <= page_end and end >= page_start]
+            if start <= last_page and end >= page_start]
+
+
+def _row_addresses(con: sqlite3.Connection,
+                   hits: list[tuple[int, str, int, int]]
+                   ) -> dict[tuple[str, int, int], tuple[int | None, int | None]]:
+    """``(doc_path, line_start, line_end)`` -> ``(row, row_end)`` for the hits.
+
+    Only indexes built with the issue #29 address columns have the rows; the
+    caller checks the columns first.
+    """
+    if not hits:
+        return {}
+    marks = ",".join("?" * len(hits))
+    found = con.execute(
+        f"SELECT chunk_id, row, row_end FROM chunks WHERE chunk_id IN ({marks})",
+        [hit[0] for hit in hits]).fetchall()
+    by_id = {chunk_id: (row, row_end) for chunk_id, row, row_end in found}
+    return {(doc_path, line_start, line_end): by_id.get(chunk_id)
+            for chunk_id, doc_path, line_start, line_end in hits}
 
 
 def ranks(hits: list[tuple[str, int, int]], refs: list[dict],
-          cache: dict[str, list[tuple[int, int, int, int]]]) -> tuple[int | None, int | None]:
-    """1-based rank of the first gold-file chunk and first gold-region chunk."""
+          cache: dict[str, list[tuple[int, int, int, int]]],
+          rows: dict[tuple[str, int, int], tuple[int | None, int | None]] | None = None
+          ) -> tuple[int | None, int | None]:
+    """1-based rank of the first gold-file chunk and first gold-region chunk.
+
+    A paged xlsx/csv reference is a row/record range. When ``rows`` carries the
+    chunk's sheet-local row address, a table reference is compared with that
+    row; otherwise (an old index, or a direct caller) it falls back to the line
+    range. The gold data names no sheet, so a paged xlsx reference matches the
+    row in any sheet. The region rank is ``NO_REGION`` when no reference has a
+    scoreable region; it stays ``None`` when a scoreable region exists but no
+    hit reaches it.
+    """
+    regions = [(ref["path"], first, last,
+                Path(ref["path"]).suffix.lower() in {".xlsx", ".csv"})
+               for ref in refs
+               for first, last in region_lines(ref["path"], ref.get("page_start"),
+                                               ref.get("page_end"), cache)]
     file_rank = region_rank = None
     for position, (doc_path, line_start, line_end) in enumerate(hits, 1):
         for ref in refs:
             if ref["path"] != doc_path:
                 continue
-            if file_rank is None:
-                file_rank = position
-            for first, last in region_lines(
-                    doc_path, ref.get("page_start"), ref.get("page_end"), cache):
-                if line_start <= last and first <= line_end:
+            file_rank = file_rank or position
+            address = rows.get((doc_path, line_start, line_end)) if rows else None
+            for path, first, last, is_table in regions:
+                if path != doc_path:
+                    continue
+                if is_table and address and address[0] is not None:
+                    start = address[0]
+                    end = address[1] if address[1] is not None else start
+                else:
+                    start, end = line_start, line_end
+                if start <= last and first <= end:
                     region_rank = region_rank or position
                     break
+            break
         if file_rank and region_rank:
             break
-    return file_rank, region_rank
+    return file_rank, region_rank if regions else NO_REGION
 
 
 def evaluate(domains: list[str],
@@ -146,6 +211,8 @@ def evaluate(domains: list[str],
         cache: dict[str, list[tuple[int, int, int, int]]] = {}
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
+            columns = {row[1] for row in con.execute("PRAGMA table_info(chunks)")}
+            has_rows = {"row", "row_end"} <= columns
             vectors = (embedder.encode_queries([task.query for task in rows])
                        if mode != "bm25" else None)
             scored = []
@@ -159,7 +226,8 @@ def evaluate(domains: list[str],
                                           depth, reranker, weights=weights)
                 hits = [(doc_path, line_start, line_end)
                         for _, doc_path, line_start, line_end in found]
-                scored.append(ranks(hits, task.refs, cache))
+                scored.append(ranks(hits, task.refs, cache,
+                                    rows=_row_addresses(con, found) if has_rows else None))
             per_domain[domain] = scored
         finally:
             con.close()
@@ -222,13 +290,20 @@ def at_depth(per_domain: dict[str, list[tuple[int | None, int | None]]],
     return {domain: _clip(scored, depth) for domain, scored in per_domain.items()}
 
 
+def _excluded(scored: list[tuple[int | None, int | None]]) -> int:
+    """Tasks with ``region_rank == NO_REGION``."""
+    return sum(1 for _, region_rank in scored if region_rank == NO_REGION)
+
+
 def _metrics(scored: list[tuple[int | None, int | None]]
              ) -> tuple[float, float, float]:
     n = len(scored)
     files = sum(1 for file_rank, _ in scored if file_rank is not None) / n
-    regions = sum(1 for _, region_rank in scored if region_rank is not None) / n
+    regions = [region_rank for _, region_rank in scored if region_rank != NO_REGION]
+    region_hits = sum(1 for region_rank in regions if region_rank is not None)
+    region_recall = region_hits / len(regions) if regions else 0.0
     mrr = sum(1 / file_rank for file_rank, _ in scored if file_rank is not None) / n
-    return files, regions, mrr
+    return files, region_recall, mrr
 
 
 SPLIT_NOTES = {
@@ -365,8 +440,16 @@ def report(per_domain: dict[str, list[tuple[int | None, int | None]]], mode: str
     lines.append("")
     lines.append(
         "Caveat: gold pages are mapped to lines through `<!-- pages a-b -->` markers; "
-        "paged references to markdown without markers (and every xlsx/csv reference) "
-        "count as whole-document hits.")
+        "paged references to markdown without markers or unreadable files fall back "
+        "to whole-document hits. A paged xlsx/csv reference is a row/record range "
+        "when the index has the address columns; a paged xlsx reference names no "
+        "sheet, so it matches the row in any sheet. An xlsx/csv reference without a "
+        "range is excluded from recall_region.")
+    excluded = _excluded(everything)
+    if excluded:
+        lines.append(
+            f"recall_region excludes {excluded} task(s) without a scoreable region "
+            f"(xlsx/csv references with no row range); recall_file includes them.")
     return "\n".join(lines) + "\n"
 
 
@@ -540,8 +623,16 @@ def ablation_report(runs: dict[str, tuple[dict[str, list[tuple[int | None, int |
     lines.append("")
     lines.append(
         "Caveat: gold pages are mapped to lines through `<!-- pages a-b -->` markers; "
-        "paged references to markdown without markers (and every xlsx/csv reference) "
-        "count as whole-document hits.")
+        "paged references to markdown without markers or unreadable files fall back "
+        "to whole-document hits. A paged xlsx/csv reference is a row/record range "
+        "when the index has the address columns; a paged xlsx reference names no "
+        "sheet, so it matches the row in any sheet. An xlsx/csv reference without a "
+        "range is excluded from recall_region.")
+    excluded = _excluded([pair for scored in first.values() for pair in scored])
+    if excluded:
+        lines.append(
+            f"recall_region excludes {excluded} task(s) without a scoreable region "
+            f"(xlsx/csv references with no row range); recall_file includes them.")
     return "\n".join(lines) + "\n"
 
 

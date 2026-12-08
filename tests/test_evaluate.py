@@ -71,11 +71,65 @@ def test_ranks_find_file_and_region_separately(tmp_path, monkeypatch):
     assert evaluate.ranks(hits, refs, {}) == (2, 3)
 
 
-def test_whole_document_reference_has_no_region_penalty(tmp_path, monkeypatch):
+def test_table_reference_without_a_row_is_not_scoreable(tmp_path, monkeypatch):
     monkeypatch.setattr(evaluate.build, "DATA_DIR", tmp_path)
     refs = [{"path": "documents/Law/t.csv", "page_start": None, "page_end": None}]
     hits = [("documents/Law/other.md", 1, 10), ("documents/Law/t.csv", 1, 2)]
-    assert evaluate.ranks(hits, refs, {}) == (2, 2)
+    assert evaluate.ranks(hits, refs, {}) == (2, evaluate.NO_REGION)
+
+
+@pytest.mark.parametrize("name", ["t.csv", "t.xlsx"])
+def test_paged_table_reference_is_a_row_range(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(evaluate.build, "DATA_DIR", tmp_path)
+    path = f"documents/Law/{name}"
+    refs = [{"path": path, "page_start": 3, "page_end": 5}]
+    assert evaluate.ranks([(path, 3, 4)], refs, {}) == (1, 1)
+    assert evaluate.ranks([(path, 1, 2)], refs, {}) == (1, None)
+
+
+def test_paged_xlsx_reference_uses_the_sheet_row():
+    path = "documents/Law/t.xlsx"
+    refs = [{"path": path, "page_start": 3, "page_end": 3}]
+    hits = [(path, 9, 9)]  # global line 9, worksheet row 3
+    assert evaluate.ranks(hits, refs, {}, rows={(path, 9, 9): (3, 3)}) == (1, 1)
+    assert evaluate.ranks(hits, refs, {}) == (1, None)
+
+
+def test_table_row_address_with_nulls_falls_back_to_lines():
+    path = "documents/Law/t.csv"
+    refs = [{"path": path, "page_start": 3, "page_end": 4}]
+    hits = [(path, 3, 4)]
+    assert evaluate.ranks(
+        hits, refs, {}, rows={(path, 3, 4): (None, None)}) == (1, 1)
+    assert evaluate.ranks(
+        hits, refs, {}, rows={(path, 3, 4): (3, None)}) == (1, 1)
+
+
+def test_missing_markdown_reference_does_not_crash(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate.build, "DATA_DIR", tmp_path)
+    refs = [{"path": "documents/Law/missing.md", "page_start": 1, "page_end": 2}]
+    hits = [("documents/Law/other.md", 1, 1)]
+    assert evaluate.ranks(hits, refs, {}) == (None, None)
+
+
+def test_paged_markdown_half_range_does_not_crash(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate.build, "DATA_DIR", tmp_path)
+    doc = tmp_path / "documents" / "Law" / "a.md"
+    doc.parent.mkdir(parents=True)
+    doc.write_text("<!-- pages 1-5 -->\nalpha\n", encoding="utf-8")
+    refs = [{"path": "documents/Law/a.md", "page_start": 3, "page_end": None}]
+    hits = [("documents/Law/a.md", 1, 2)]
+    assert evaluate.ranks(hits, refs, {}) == (1, 1)
+
+
+def test_region_recall_excludes_table_only_tasks():
+    scored = [(1, evaluate.NO_REGION), (1, 1), (None, None)]
+    files, regions, _ = evaluate._metrics(scored)
+    assert files == pytest.approx(2 / 3)
+    assert regions == 0.5
+    markdown = evaluate.report({"A": scored}, "bm25", 1.0)
+    assert "excludes 1 task(s)" in markdown
+    assert "every xlsx/csv reference" not in markdown
 
 
 def test_paged_reference_without_markers_falls_back_to_whole_doc(tmp_path, monkeypatch):
@@ -313,12 +367,11 @@ def test_cli_rejects_invalid_k_and_rrf_weights(capsys):
 def _search_db(path, hits):
     """A chunks table with the metadata ``hybrid_ranked`` rereads."""
     con = sqlite3.connect(path)
-    con.execute(
-        "CREATE TABLE chunks (chunk_id INTEGER PRIMARY KEY, doc_path TEXT,"
-        " line_start INTEGER, line_end INTEGER, heading_path TEXT, text TEXT)")
+    con.executescript(search.build.SCHEMA)
     con.executemany(
-        "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)",
-        [(hit[0], hit[1], hit[2], hit[3], f"Heading {hit[0]}", f"text {hit[0]}")
+        "INSERT INTO chunks (chunk_id, domain, doc_path, line_start, line_end,"
+        " heading_path, text, cjk) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [(hit[0], "", hit[1], hit[2], hit[3], f"Heading {hit[0]}", f"text {hit[0]}", "")
          for hit in hits])
     con.commit()
     return con
@@ -392,6 +445,26 @@ def test_evaluate_passes_the_rrf_weights_to_hybrid_chunks(tmp_path, monkeypatch)
     evaluate.evaluate(["A"], {("A", "1"): _task("A", "1")}, mode="hybrid",
                       embedder=Embedder(), k=5, weights=(1.0, 2.0))
     assert seen["weights"] == (1.0, 2.0)
+
+
+def test_evaluate_uses_the_sheet_row_from_the_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate.build, "INDEX_DIR", tmp_path)
+    path = "documents/A/t.xlsx"
+    con = _search_db(tmp_path / f"{evaluate.build._slug('A')}.sqlite",
+                     [(1, path, 9, 9)])
+    con.execute("UPDATE chunks SET sheet='Data', row=3, row_end=3 WHERE chunk_id=1")
+    con.commit()
+    con.close()
+    task = evaluate.agora_tasks.Task(
+        "A", "1", "q", "a",
+        [{"path": path, "page_start": 3, "page_end": 3}])
+
+    def fake_bm25(con, query, k):
+        return [(1, path, 9, 9)]
+
+    monkeypatch.setattr(evaluate, "bm25_chunks", fake_bm25)
+    assert evaluate.evaluate(["A"], {("A", "1"): task}, mode="bm25") == {
+        "A": [(1, 1)]}
 
 
 def test_ranked_results_cap_chunks_per_document(tmp_path, monkeypatch):

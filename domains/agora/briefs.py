@@ -37,11 +37,11 @@ separately from a wrong value.
 """
 
 DIGESTER = """The trajectory comes from a LangGraph agent that answers one
-Agora question with five tools: search_docs (hybrid BM25 + EmbeddingGemma 2
-retrieval over one domain index), read_file, grep, python (pandas, numpy,
-scipy), and answer. The final answer ends the episode. Each rendered trace
-holds the system prompt, the question, every tool call and result, the final
-value, the gold value and the exact-match result.
+Agora question with six tools: search_docs (hybrid BM25 + EmbeddingGemma 2
+retrieval over one domain index), read_file, read_table, grep, python (pandas,
+numpy, scipy), and answer. The final answer ends the episode. Each rendered
+trace holds the system prompt, the question, every tool call and result, the
+final value, the gold value and the exact-match result.
 
 Read the result block first. Then inspect the last assistant message: if it has
 no content and no tool call, the episode ended without an answer, and the
@@ -70,13 +70,13 @@ reconcile inconsistent units or terminology, compute the value and submit it
 with the answer tool. There is no internet and no human. The policy model is
 frozen; only the harness evolves.
 
-The harness is a small LangGraph loop with search_docs, read_file, grep, python
-and answer. Retrieval depth, query construction, snippet size, context trimming,
-tool output caps, turn limits and the system prompt are legitimate levers. A
-change must help on unfamiliar document-reasoning tasks, not only on this
-suite: do not add task ids, gold values, reference file paths, domain names,
-per-task branches or network endpoints. The reward is exact normalized match;
-the cost is policy tokens per trial.
+The harness is a small LangGraph loop with search_docs, read_file, read_table,
+grep, python and answer. Retrieval depth, query construction, snippet size,
+context trimming, tool output caps, turn limits and the system prompt are
+legitimate levers. A change must help on unfamiliar document-reasoning tasks,
+not only on this suite: do not add task ids, gold values, reference file paths,
+domain names, per-task branches or network endpoints. The reward is exact
+normalized match; the cost is policy tokens per trial.
 
 The base-harness probe found six mechanisms worth a targeted edit:
 
@@ -98,10 +98,10 @@ correct answer, so do not claim a success habit it did not show.
 """
 
 CRITIC = """The harness answers Agora document questions with search_docs,
-read_file, grep, python and answer. The policy model is frozen. Evaluation runs
-inside a read-only container with only the task's domain corpus, one redacted
-task row, that domain's hybrid index and the EmbeddingGemma 2 text tower
-mounted. The exact-match scorer, the task loader, the split and the index
+read_file, read_table, grep, python and answer. The policy model is frozen.
+Evaluation runs inside a read-only container with only the task's domain corpus,
+one redacted task row, that domain's hybrid index and the EmbeddingGemma 2 text
+tower mounted. The exact-match scorer, the task loader, the split and the index
 builder live outside the evolvable harness and cannot be changed.
 
 Reject any diff that adds a network client, URL, endpoint or credential; any
