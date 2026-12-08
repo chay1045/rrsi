@@ -88,6 +88,19 @@ class NanEmbedder(FakeEmbedder):
         return np.full((len(texts), build.DIMS), np.nan, dtype=np.float32)
 
 
+def _built(tmp_path, files):
+    """Build a real v5 index from ``{name: text}`` and return ``(con, db)``."""
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    _, _, db, _ = build.build_domain(
+        "Test Domain", docs, tmp_path / "index", tokenizer=WordTokenizer()
+    )
+    return sqlite3.connect(db), db
+
+
 def _small_workbook(path: Path) -> Path:
     """Four sheets: header binding, a misaligned header, a tiny and a text sheet."""
     wb = openpyxl.Workbook()
@@ -111,6 +124,28 @@ def _small_workbook(path: Path) -> Path:
         notes.append(row)
     wb.save(path)
     return path
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("1,234.5", "1234.5"),
+        ("1.234,5", "1234.5"),
+        ("477,7", "477.7"),
+        ("1,000.00", "1000"),
+        ("221,234.50", "221234.5"),
+        ("2024", "2024"),
+        ("12345.678", "12345.678"),
+        ("98.9", "98.9"),
+        ("1,234", "1234"),
+    ],
+)
+def test_canonical_number_forms(raw, canonical):
+    assert build.canonical_number(raw) == canonical
+
+
+def test_normalize_numbers_keeps_first_occurrence():
+    assert build.normalize_numbers("1,234.5 then 1234.5 and 477,7") == "1234.5 477.7"
 
 
 def test_build_domain_chunks_and_fts(tmp_path):
@@ -174,6 +209,29 @@ def test_build_domain_chunks_and_fts(tmp_path):
     assert len(cjk) == 1 and "动力电池储能" in cjk[0][0]
     assert all(any(ch.isalnum() for ch in r[4]) for r in rows)
     assert not any(r[4].strip() in {"---", "114"} for r in rows)
+
+    # v5: canonical numbers, unicode61 main table, trigram table, vocabulary
+    assert con.execute(
+        "SELECT value FROM meta WHERE key = 'chunker_version'"
+    ).fetchone() == ("5",)
+    assert "numbers" in {r[1] for r in con.execute("PRAGMA table_info(chunks)")}
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    assert {"chunks_trigram", "chunks_vocab"} <= tables
+    fts_sql = con.execute(
+        "SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'"
+    ).fetchone()[0]
+    assert "tokenize='unicode61'" in fts_sql and "porter" not in fts_sql
+
+    numbers = con.execute(
+        "SELECT numbers FROM chunks WHERE doc_path LIKE ?", ("%/t.csv",)
+    ).fetchone()[0]
+    assert numbers == "2024 12345.678"
+    numeric_hit = con.execute(
+        "SELECT c.doc_path FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.rowid"
+        " WHERE chunks_fts MATCH ?",
+        ('numbers:"2024"',),
+    ).fetchall()
+    assert len(numeric_hit) == 1 and numeric_hit[0][0].endswith("/t.csv")
 
 
 def test_xlsx_chunks_carry_sheet_and_row(tmp_path):
@@ -522,6 +580,457 @@ def test_build_resumes_from_a_committed_tmp(tmp_path):
         con.close()
     assert len(docs_in_db) == 2
     assert vectors == chunks
+
+    # A resumed build must repopulate the trigram table even when the crash
+    # left it empty: the final rebuild runs on every pass.
+    tmp = index / "test-domain.sqlite.tmp"
+    shutil.copy2(db, tmp)
+    con = sqlite3.connect(tmp)
+    con.execute("INSERT INTO chunks_trigram(chunks_trigram) VALUES ('delete-all')")
+    con.execute(
+        "INSERT INTO chunks (chunk_id, domain, doc_path, line_start, line_end,"
+        " heading_path, text, cjk, numbers, sheet, row, row_end)"
+        " VALUES (999, 'Test Domain', 'sentinel.md', 1, 1, 'Sentinel',"
+        " 'sentinel', '', '', NULL, NULL, NULL)"
+    )
+    con.commit()
+    con.close()
+
+    _, total, db, resumed_key = build.build_domain(
+        "Test Domain", docs, index, FakeEmbedder(), tokenizer=tokenizer
+    )
+    assert resumed_key == key and total == 3
+    con = sqlite3.connect(db)
+    try:
+        assert (
+            con.execute(
+                "SELECT count(*) FROM chunks WHERE doc_path = 'sentinel.md'"
+            ).fetchone()[0]
+            == 1
+        )
+        trigram_hits = con.execute(
+            "SELECT c.doc_path FROM chunks_trigram t JOIN chunks c"
+            " ON c.chunk_id = t.rowid WHERE chunks_trigram MATCH ?",
+            ('text:"zebra"',),
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(trigram_hits) == 1 and trigram_hits[0][0].endswith("/b.md")
+
+
+def test_exact_number_outranks_digit_only_chunks(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "exact.md": "The reading values are 1,234.5 kWh.",
+            "digits.md": "The reading values are 1,234 and 5 kWh.",
+            "single.md": "The reading values are 1 and 234 and 5 kWh.",
+        },
+    )
+    try:
+        for query in ("1,234.5", "1.234,5", "values 1,234.5"):
+            hits = search.bm25_chunks(con, query)
+            assert [Path(hit[1]).name for hit in hits] == ["exact.md"]
+        terms, _ = search.query_terms("1,234.5")
+        assert search.trigram_expression(terms, {}) == 'numbers:"1234.5"'
+    finally:
+        con.close()
+
+
+def test_german_compound_and_decimal_match(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "de.md": "Der Batteriespeicher speichert 477,7 TWh.",
+            "other.md": "A grid battery stores 12.5 TWh.",
+        },
+    )
+    try:
+        hits = search.bm25_chunks(con, "Batteriespeicher")
+        assert hits and Path(hits[0][1]).name == "de.md"
+
+        for query in ("477,7", "477.7"):
+            hits = search.bm25_chunks(con, query)
+            assert [Path(hit[1]).name for hit in hits] == ["de.md"]
+    finally:
+        con.close()
+
+
+def test_trigram_matches_a_substring_inside_a_compound(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "de.md": "Der Batteriespeicher speichert 477,7 TWh.",
+            "other.md": "A grid battery stores 12.5 TWh.",
+        },
+    )
+    try:
+        assert (
+            con.execute(
+                "SELECT count(*) FROM chunks_vocab WHERE term = 'speicher'"
+            ).fetchone()[0]
+            == 0
+        )
+
+        terms, cjk = search.query_terms("Speicher")
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert df.get("speicher", 0) == 0
+        main = search.bounded_expression(terms, cjk, df)
+        assert (
+            con.execute(
+                "SELECT c.doc_path FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.rowid"
+                " WHERE chunks_fts MATCH ?",
+                (main,),
+            ).fetchall()
+            == []
+        )
+        assert search.trigram_expression(terms, df) == '(text:"speicher")'
+
+        hits = search.bm25_chunks(con, "Speicher")
+        assert [Path(hit[1]).name for hit in hits] == ["de.md"]
+    finally:
+        con.close()
+
+
+def test_trigram_requires_every_long_number(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "both.md": "The readings are 1,234.5 and 6,789.0.",
+            "first.md": "The reading is 1,234.5.",
+            "second.md": "The reading is 6,789.0.",
+        },
+    )
+    try:
+        terms, _ = search.query_terms("1,234.5 6,789.0")
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert search.trigram_expression(terms, df) == (
+            'numbers:"1234.5" AND numbers:"6789"'
+        )
+
+        direct = con.execute(
+            "SELECT c.doc_path FROM chunks_trigram t JOIN chunks c"
+            " ON c.chunk_id = t.rowid WHERE chunks_trigram MATCH ?",
+            ('numbers:"1234.5" OR numbers:"6789"',),
+        ).fetchall()
+        assert len(direct) == 3
+
+        hits = search.bm25_chunks(con, "1,234.5 6,789.0", 50)
+        assert [Path(hit[1]).name for hit in hits] == ["both.md"]
+    finally:
+        con.close()
+
+
+def test_trigram_requires_a_df_zero_word_with_a_number(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "mixed.md": "Der Batteriespeicher speichert 1,234.5 TWh.",
+            "number-only.md": "The store holds 1,234.5 TWh.",
+        },
+    )
+    try:
+        terms, _ = search.query_terms("Speicher 1,234.5")
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert search.trigram_expression(terms, df) == (
+            'numbers:"1234.5" AND (text:"speicher")'
+        )
+
+        hits = search.bm25_chunks(con, "Speicher 1,234.5", 50)
+        assert [Path(hit[1]).name for hit in hits] == ["mixed.md"]
+    finally:
+        con.close()
+
+
+def test_long_query_with_a_df_zero_term_reaches_the_trigram(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "common.md": "market growth total",
+            "compound.md": "Der Batteriespeicher speichert Strom.",
+        },
+    )
+    query = "market growth total Speicher"
+    try:
+        terms, cjk = search.query_terms(query)
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert df.get("speicher", 0) == 0
+        assert search.bounded_expression(terms, cjk, df) == (
+            '"market" AND ("growth" OR "total")'
+        )
+        assert search.rescue_terms(terms, df) == ["speicher"]
+        assert search.trigram_expression(terms, df) == '(text:"speicher")'
+
+        hits = search.bm25_chunks(con, query, 50)
+        assert "compound.md" in [Path(hit[1]).name for hit in hits]
+    finally:
+        con.close()
+
+
+def test_cjk_with_a_df_zero_term_keeps_both(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "latin.md": "market growth total",
+            "cjk.md": "动力电池储能出货高增",
+            "compound.md": "Der Batteriespeicher speichert Strom.",
+        },
+    )
+    query = "market growth total Speicher 储能"
+    try:
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 50)]
+        assert {"cjk.md", "compound.md"} <= set(names)
+    finally:
+        con.close()
+
+
+def test_short_number_is_required_across_a_cjk_or(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "five.md": "market growth total 5",
+            "cjk-five.md": "market growth total 5 动力电池储能",
+            "cjk.md": "动力电池储能",
+        },
+    )
+    query = "market growth total 5 储能"
+    try:
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 50)]
+        assert "cjk.md" not in names
+        assert {"five.md", "cjk-five.md"} <= set(names)
+    finally:
+        con.close()
+
+
+def test_short_number_is_required_in_the_trigram_rescue(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "with-five.md": "Der Batteriespeicher speichert 5 TWh.",
+            "without-five.md": "Der Batteriespeicher speichert Strom.",
+        },
+    )
+    query = "Speicher 5"
+    try:
+        terms, cjk = search.query_terms(query)
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert search.bounded_expression(terms, cjk, df) == (
+            'numbers:"5" AND "speicher"'
+        )
+        assert search.rescue_terms(terms, df) == ["speicher"]
+        assert search.short_number_filters(terms) == ['numbers:"5"']
+
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 50)]
+        assert names == ["with-five.md"]
+    finally:
+        con.close()
+
+
+def test_three_missing_words_reach_the_trigram(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "common.md": "market growth total",
+            "rare.md": "argonit data",
+        },
+    )
+    query = "market growth total krypton xenon argon"
+    try:
+        terms, cjk = search.query_terms(query)
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert search.rescue_terms(terms, df) == ["krypton", "xenon", "argon"]
+        assert search.trigram_expression(terms, df) == (
+            '(text:"krypton" OR text:"xenon" OR text:"argon")'
+        )
+
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 50)]
+        assert "rare.md" in names
+    finally:
+        con.close()
+
+
+def test_bounded_expression_caps_the_rescue_group():
+    words = [f"missing{index:02d}" for index in range(1, 41)]
+    terms, _ = search.query_terms(" ".join(words))
+
+    rescue = search.rescue_terms(terms, {})
+    assert len(rescue) == search.MAX_RESCUE_TERMS == 32
+    assert len(re.findall(r'text:"', search.trigram_expression(terms, {}))) == 32
+
+
+def test_merge_helpers_return_nothing_for_zero_k():
+    hit = (1, "a.md", 1, 2)
+    assert search._merge_hits([hit], [hit], 0) == []
+    assert search._rescue_merge([hit], [hit], 0) == []
+
+
+def test_cjk_and_df_zero_rescue_survive_a_filled_k(tmp_path):
+    files = {f"common-{index:02d}.md": "market growth total" for index in range(1, 21)}
+    files["cjk.md"] = "动力电池储能出货高增"
+    files["compound.md"] = "Der Batteriespeicher speichert Strom."
+    con, _ = _built(tmp_path, files)
+    query = "market growth total Speicher 储能"
+    try:
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 10)]
+        assert "cjk.md" in names
+        assert "compound.md" in names
+    finally:
+        con.close()
+
+
+def test_three_missing_words_survive_a_filled_k(tmp_path):
+    files = {f"common-{index:02d}.md": "market growth total" for index in range(1, 21)}
+    files["rare.md"] = "argonit data"
+    con, _ = _built(tmp_path, files)
+    query = "market growth total krypton xenon argon"
+    try:
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 10)]
+        assert "rare.md" in names
+    finally:
+        con.close()
+
+
+def test_mixed_cjk_query_keeps_cjk_only_chunks(tmp_path):
+    con, _ = _built(
+        tmp_path,
+        {
+            "latin.md": "market growth total",
+            "cjk.md": "动力电池储能出货高增",
+        },
+    )
+    query = "market growth total 储能"
+    try:
+        terms, cjk = search.query_terms(query)
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        assert search.bounded_expression(terms, cjk, df) == (
+            '("market" AND ("growth" OR "total")) OR cjk:"储 能"'
+        )
+
+        names = [Path(hit[1]).name for hit in search.bm25_chunks(con, query, 50)]
+        assert {"latin.md", "cjk.md"} <= set(names)
+    finally:
+        con.close()
+
+
+def test_bm25_works_on_a_read_only_connection(tmp_path):
+    con, db = _built(tmp_path, {"a.md": "alpha alpha", "b.md": "Der Batteriespeicher"})
+    con.close()
+    ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        hits = search.bm25_chunks(ro, "Speicher", 5)
+        assert [Path(hit[1]).name for hit in hits] == ["b.md"]
+    finally:
+        ro.close()
+
+
+def test_long_question_requires_the_rarest_term(tmp_path):
+    files = {"rare.md": "krypton market growth isotope ratio"}
+    files.update(
+        {
+            f"common-{index:02d}.md": "market growth total percent value"
+            for index in range(1, 21)
+        }
+    )
+    con, _ = _built(tmp_path, files)
+    query = "what is the market growth total percent value krypton"
+    try:
+        hits = search.bm25_chunks(con, query, 50)
+        assert [Path(hit[1]).name for hit in hits] == ["rare.md"]
+
+        legacy = con.execute(
+            "SELECT c.doc_path FROM chunks_fts f JOIN chunks c"
+            " ON c.chunk_id = f.rowid WHERE chunks_fts MATCH ? LIMIT 50",
+            (search.match_expression(query),),
+        ).fetchall()
+        assert any(Path(row[0]).name.startswith("common-") for row in legacy)
+    finally:
+        con.close()
+
+
+def test_bounded_query_falls_back_to_the_legacy_or(tmp_path):
+    con, _ = _built(tmp_path, {"a.md": "market alpha", "b.md": "growth total beta"})
+    query = "market growth total"
+    try:
+        terms, cjk = search.query_terms(query)
+        df = search.document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        expression = search.bounded_expression(terms, cjk, df)
+        assert expression == '"market" AND ("growth" OR "total")'
+        assert search.trigram_expression(terms, df) == ""
+        assert (
+            con.execute(
+                "SELECT c.doc_path FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.rowid"
+                " WHERE chunks_fts MATCH ?",
+                (expression,),
+            ).fetchall()
+            == []
+        )
+
+        hits = search.bm25_chunks(con, query, 50)
+        assert {Path(hit[1]).name for hit in hits} == {"a.md", "b.md"}
+    finally:
+        con.close()
+
+
+def test_bounded_expression_keeps_or_for_short_queries():
+    terms, cjk = search.query_terms("alpha beta")
+    assert search.bounded_expression(terms, cjk, {}) == '("alpha" OR "beta")'
+
+    terms, cjk = search.query_terms("total 4.2 percent")
+    assert search.numeric_filters(terms) == ['numbers:"4.2"']
+    assert search.bounded_expression(terms, cjk, {"total": 10, "percent": 5}) == (
+        '("total" OR "percent")'
+    )
+    assert search.trigram_expression(terms, {"total": 10, "percent": 5}) == (
+        'numbers:"4.2"'
+    )
+
+    terms, cjk = search.query_terms("market 5")
+    assert search.bounded_expression(terms, cjk, {"market": 10}) == (
+        'numbers:"5" AND "market"'
+    )
+
+
+def test_bounded_expression_caps_the_or_tail():
+    words = [f"word{index:02d}" for index in range(1, 41)]
+    terms, cjk = search.query_terms(" ".join(words))
+    df = {word: index for index, word in enumerate(words, 1)}
+
+    expression = search.bounded_expression(terms, cjk, df)
+    quoted = re.findall(r'"([^"]+)"', expression)
+    assert len(quoted) == search.MAX_MATCH_TERMS
+    assert quoted[0] == "word01"
+
+
+@pytest.mark.parametrize("state", ["no_meta", "version_4", "no_trigram"])
+def test_bm25_rejects_a_pre_v5_index(state):
+    con = sqlite3.connect(":memory:")
+    con.executescript(build.SCHEMA)
+    if state == "version_4":
+        con.execute("INSERT INTO meta (key, value) VALUES ('chunker_version', '4')")
+    elif state == "no_trigram":
+        con.execute("INSERT INTO meta (key, value) VALUES ('chunker_version', '5')")
+        con.execute("DROP TABLE chunks_trigram")
+    try:
+        with pytest.raises(RuntimeError, match=r"chunker v5.*build\.py --embed"):
+            search.bm25_chunks(con, "x")
+    finally:
+        con.close()
 
 
 def test_nan_embedding_aborts_build_and_leaves_no_database(tmp_path):

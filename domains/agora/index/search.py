@@ -22,6 +22,11 @@ The final result set is not just the top ``k``: at most ``PER_DOCUMENT`` chunks
 come from one document, and a best rerank score below ``MIN_RERANK_SCORE``
 returns nothing. The tool and Gate 2 share these rules, so the score is also
 kept for the tool's confidence label.
+
+The v5 index stores canonical numbers and adds a trigram table. BM25 requires
+the rarest present word, requires every long number through an exact trigram
+filter, and falls back to the legacy OR only when the bounded query returns
+nothing. An older index raises ``RuntimeError`` and names the rebuild command.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import re
 import sqlite3
 from array import array
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import build  # same directory: cjk_split and the sqlite-vec loader
 import rerank  # same directory: the /score client (stdlib only)
@@ -44,13 +50,26 @@ MIN_RERANK_SCORE = 0.005  # below this best score, return no hits. The score is
 # a pair probability, not a calibrated "can answer"
 # signal, so the cut only rejects the noise floor.
 HIGH_RERANK_SCORE = 0.5  # high/low label boundary for the tool output
-WORD = re.compile(r"[A-Za-z0-9]+")
+MAX_MATCH_TERMS = 32  # rarest term plus at most 31 OR-ed words
+TRIGRAM_MIN_CHARS = 3  # FTS5 trigram indexes 3-character sequences
+MAX_RESCUE_TERMS = 32  # bounded df-0 word group in one trigram expression
+REBUILD_HINT = "rebuild the index with: python3 domains/agora/index/build.py --embed"
+WORD = re.compile(r"[A-Za-z0-9]+(?:[.,][0-9]+)*")
 CJK_RUN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
 STOP = frozenset(
     "a an and are as at be been by can does do for from had has have how if in into "
     "is it its may not of on or that the their then there these this to was were "
     "what when where which who whose why will with".split()
 )
+
+
+@dataclass(frozen=True)
+class Term:
+    """One query token: a word, or a numeric literal with its canonical form."""
+
+    text: str
+    number: str | None = None  # build.canonical_number(text) when numeric
+
 
 Hit = tuple[int, str, int, int]  # chunk_id, doc_path, line_start, line_end
 Ranked = tuple[Hit, float | None]  # hit and rerank score; None when reranking is off
@@ -91,30 +110,288 @@ def _record_fallback(exc: Exception) -> None:
     RETRIEVAL_STATS["last_rerank_error"] = message
 
 
-def match_expression(text: str) -> str:
-    """FTS5 MATCH expression: every query term OR-ed, each quoted.
+def is_number(word: str) -> bool:
+    """True when the whole token is a numeric literal (``build.NUMBER``)."""
+    return build.NUMBER.fullmatch(word) is not None
 
-    Stopwords are dropped because Agora questions are long prose; keeping the
-    glue turns the ranking into noise. ``bm25`` ranks the OR matches.
+
+def query_terms(text: str) -> tuple[tuple[Term, ...], tuple[str, ...]]:
+    """(terms, CJK runs) in query order.
+
+    Stopwords are dropped, duplicates removed, numeric literals canonicalized
+    and de-duplicated by canonical value.
     """
-    words = [w for w in WORD.findall(text.casefold()) if w not in STOP]
-    parts = [f'"{w}"' for w in dict.fromkeys(words)]
-    parts += [f'cjk:"{build.cjk_split(run)}"' for run in CJK_RUN.findall(text)]
+    terms: dict[tuple[str, str], Term] = {}
+    for word in WORD.findall(text.casefold()):
+        if word in STOP:
+            continue
+        if is_number(word):
+            number = build.canonical_number(word)
+            terms.setdefault(("number", number), Term(word, number))
+        else:
+            terms.setdefault(("word", word), Term(word))
+    return tuple(terms.values()), tuple(CJK_RUN.findall(text))
+
+
+def match_expression(text: str) -> str:
+    """Legacy FTS5 MATCH expression: every query term OR-ed, each quoted.
+
+    This is the zero-hit fallback. ``4.2`` is one term, not ``4`` and ``2``.
+    Stopwords are dropped because Agora questions are long prose; keeping the
+    glue turns the ranking into noise.
+    """
+    terms, cjk = query_terms(text)
+    parts = [f'"{term.text}"' for term in terms]
+    parts += [f'cjk:"{build.cjk_split(run)}"' for run in cjk]
     return " OR ".join(parts)
 
 
-def bm25_chunks(con: sqlite3.Connection, query: str, k: int = K) -> list[Hit]:
-    """Top-k BM25 chunks with ids, best first."""
-    expression = match_expression(query)
-    if not expression:
-        return []
+def _number_phrase(number: str) -> str:
+    return f'numbers:"{number}"'
+
+
+def _or_group(items: Sequence[str]) -> str:
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return "(" + " OR ".join(items) + ")"
+
+
+def document_frequencies(
+    con: sqlite3.Connection, terms: Sequence[str]
+) -> dict[str, int]:
+    """Chunk count per term from ``chunks_vocab`` (0 when absent)."""
+    unique = list(dict.fromkeys(terms))
+    if not unique:
+        return {}
+    marks = ",".join("?" * len(unique))
+    rows = con.execute(
+        f"SELECT term, doc FROM chunks_vocab WHERE term IN ({marks})", unique
+    ).fetchall()
+    return {term: doc for term, doc in rows}
+
+
+def numeric_filters(terms: Sequence[Term]) -> list[str]:
+    """``numbers:"<canonical>"`` phrases for canonical numbers of 3+ characters."""
+    return [
+        _number_phrase(term.number)
+        for term in terms
+        if term.number is not None and len(term.number) >= TRIGRAM_MIN_CHARS
+    ]
+
+
+def short_number_filters(terms: Sequence[Term]) -> list[str]:
+    """``numbers:"<canonical>"`` phrases for canonical numbers of 1–2 characters."""
+    return [
+        _number_phrase(term.number)
+        for term in terms
+        if term.number is not None and len(term.number) < TRIGRAM_MIN_CHARS
+    ]
+
+
+def rescue_terms(terms: Sequence[Term], df: dict[str, int]) -> list[str]:
+    """The df-0 words of 3+ characters, capped, for the trigram rescue group."""
+    return [
+        term.text
+        for term in terms
+        if term.number is None
+        and df.get(term.text, 0) == 0
+        and len(term.text) >= TRIGRAM_MIN_CHARS
+    ][:MAX_RESCUE_TERMS]
+
+
+def bounded_expression(
+    terms: Sequence[Term], cjk: Sequence[str], df: dict[str, int]
+) -> str:
+    """Rarest present word AND (the other words OR ...), plus short numbers.
+
+    Words with ``df`` 0 match nothing in ``chunks_fts`` and stay out of a long
+    query's main expression; ``bm25_chunks`` runs the trigram rescue when they
+    exist, so a substring such as ``Speicher`` inside ``Batteriespeicher`` is
+    still reachable. Long numbers are not here either: ``bm25_chunks`` requires
+    them through the exact trigram filter. CJK phrases are OR-ed with the whole
+    word clause, so a CJK-only chunk still matches when the query also has
+    Latin words. Short numbers wrap the whole clause, so ``AND`` precedence
+    cannot drop them from a CJK branch. ``<= 2`` words keep the OR shape, so a
+    short query is not narrowed.
+    """
+    words = [term.text for term in terms if term.number is None]
+    cjk_parts = [f'cjk:"{build.cjk_split(run)}"' for run in cjk]
+    short = short_number_filters(terms)
+    if len(words) > 2:
+        present = [word for word in words if df.get(word, 0) > 0]
+        ranked = sorted(present, key=lambda word: (df[word], -len(word)))[
+            :MAX_MATCH_TERMS
+        ]
+        if ranked and len(ranked) > 1:
+            tail = [f'"{word}"' for word in ranked[1:]]
+            clause = f'"{ranked[0]}" AND {_or_group(tail)}'
+        elif ranked:
+            clause = f'"{ranked[0]}"'
+        else:
+            clause = ""
+        if cjk_parts:
+            clause = (
+                f"({clause}) OR {_or_group(cjk_parts)}"
+                if clause
+                else _or_group(cjk_parts)
+            )
+    else:
+        clause = _or_group([f'"{word}"' for word in words] + cjk_parts)
+    if not clause:
+        return " AND ".join(short)
+    if short and " OR " in clause:
+        clause = f"({clause})"
+    return " AND ".join(short + [clause])
+
+
+def trigram_expression(terms: Sequence[Term], df: dict[str, int]) -> str:
+    """One all-required trigram MATCH expression for the rescue step.
+
+    It starts from ``numeric_filters``, so every canonical number of 3+
+    characters is ANDed. The df-0 words of 3+ characters form one OR group that
+    is ANDed as an additional required term, at most ``MAX_RESCUE_TERMS`` words.
+    Empty when neither exists.
+    """
+    parts = numeric_filters(terms)
+    rescue = rescue_terms(terms, df)
+    if rescue:
+        parts.append("(" + " OR ".join(f'text:"{word}"' for word in rescue) + ")")
+    return " AND ".join(parts)
+
+
+def ensure_v5(con: sqlite3.Connection) -> None:
+    """Fail clearly on an index older than chunker v5 (Q6 hard break)."""
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master")}
+    columns = {row[1] for row in con.execute("PRAGMA table_info(chunks)")}
+    row = (
+        con.execute("SELECT value FROM meta WHERE key = 'chunker_version'").fetchone()
+        if "meta" in tables
+        else None
+    )
+    if (
+        "chunks_trigram" not in tables
+        or "chunks_vocab" not in tables
+        or "numbers" not in columns
+        or row is None
+        or not row[0].isdigit()
+        or int(row[0]) < 5
+    ):
+        raise RuntimeError(
+            "this index is not chunker v5 (need the numbers column, the "
+            f"trigram table and the vocabulary); {REBUILD_HINT}"
+        )
+
+
+def _fts_chunks(
+    con: sqlite3.Connection,
+    table: str,
+    expression: str,
+    k: int,
+    filters: Sequence[str],
+) -> list[Hit]:
+    """MATCH one expression plus one exact trigram filter per long number."""
+    where = [f"{table} MATCH ?"]
+    params: list[object] = [expression]
+    for phrase in filters:
+        where.append(
+            "c.chunk_id IN (SELECT rowid FROM chunks_trigram"
+            " WHERE chunks_trigram MATCH ?)"
+        )
+        params.append(phrase)
+    params.append(k)
     rows = con.execute(
         "SELECT c.chunk_id, c.doc_path, c.line_start, c.line_end"
-        " FROM chunks_fts f JOIN chunks c ON c.chunk_id = f.rowid"
-        " WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?",
-        (expression, k),
+        f" FROM {table} JOIN chunks c ON c.chunk_id = {table}.rowid"
+        f" WHERE {' AND '.join(where)} ORDER BY bm25({table}) LIMIT ?",
+        params,
     ).fetchall()
-    return [(r[0], r[1], r[2], r[3]) for r in rows]
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+
+def trigram_chunks(
+    con: sqlite3.Connection,
+    expression: str,
+    k: int,
+    filters: Sequence[str] = (),
+) -> list[Hit]:
+    """Top-k ``chunks_trigram`` matches plus optional main-FTS filters.
+
+    ``filters`` are short-number phrases (``numbers:"5"``) that the trigram
+    table cannot index; each is required through ``chunks_fts``.
+    """
+    where = ["chunks_trigram MATCH ?"]
+    params: list[object] = [expression]
+    for phrase in filters:
+        where.append(
+            "c.chunk_id IN (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?)"
+        )
+        params.append(phrase)
+    params.append(k)
+    rows = con.execute(
+        "SELECT c.chunk_id, c.doc_path, c.line_start, c.line_end"
+        " FROM chunks_trigram JOIN chunks c ON c.chunk_id = chunks_trigram.rowid"
+        f" WHERE {' AND '.join(where)}"
+        " ORDER BY bm25(chunks_trigram) LIMIT ?",
+        params,
+    ).fetchall()
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+
+def _merge_hits(primary: Sequence[Hit], extra: Sequence[Hit], k: int) -> list[Hit]:
+    """Primary order first, then unseen extra hits, deduped by chunk id."""
+    if k <= 0:
+        return []
+    seen: set[int] = set()
+    merged: list[Hit] = []
+    for hit in (*primary, *extra):
+        if hit[0] in seen:
+            continue
+        seen.add(hit[0])
+        merged.append(hit)
+        if len(merged) == k:
+            break
+    return merged
+
+
+def _rescue_merge(primary: Sequence[Hit], extra: Sequence[Hit], k: int) -> list[Hit]:
+    """Keep the main order, but reserve one slot for the best rescue hit.
+
+    A filled main list can reach ``k`` before the rescue hits. The df-0 term is
+    part of the query, so one rescue hit must survive; it takes the last slot.
+    """
+    if k <= 0:
+        return []
+    if not extra:
+        return list(primary[:k])
+    merged = _merge_hits(primary, extra, k)
+    rescue_ids = {hit[0] for hit in extra}
+    if any(hit[0] in rescue_ids for hit in merged):
+        return merged
+    return [*merged[: k - 1], extra[0]]
+
+
+def bm25_chunks(con: sqlite3.Connection, query: str, k: int = K) -> list[Hit]:
+    """Top-k BM25 chunks: bounded rare-term query, exact numbers, trigram rescue."""
+    ensure_v5(con)
+    terms, cjk = query_terms(query)
+    if not terms and not cjk:
+        return []
+    df = document_frequencies(con, [term.text for term in terms if term.number is None])
+    expression = bounded_expression(terms, cjk, df)
+    filters = numeric_filters(terms)
+    short = short_number_filters(terms)
+    rows = _fts_chunks(con, "chunks_fts", expression, k, filters) if expression else []
+    if rescue_terms(terms, df) or not rows:
+        trigram = trigram_expression(terms, df)
+        if trigram:
+            rows = _rescue_merge(rows, trigram_chunks(con, trigram, k, short), k)
+    if not rows and not short:
+        legacy = match_expression(query)
+        if legacy:
+            rows = _fts_chunks(con, "chunks_fts", legacy, k, [])
+    return rows
 
 
 def _chunk_hits(con: sqlite3.Connection, chunk_ids: Sequence[int]) -> list[Hit]:

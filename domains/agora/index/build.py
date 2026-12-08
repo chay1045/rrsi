@@ -2,14 +2,20 @@
 
     python3 domains/agora/index/build.py --domain "Finance & Economics" --embed
 
-The default build writes the FTS5 table only. ``--embed`` also writes 768d
-EmbeddingGemma 2 vectors to the sqlite-vec ``chunk_vectors`` table, which the
-hybrid query path needs.
+The default build writes two FTS5 tables: ``chunks_fts`` (``unicode61`` over the
+text, the CJK copy and the canonical numbers) and ``chunks_trigram`` (``trigram``
+over the text and the numbers), plus the ``chunks_vocab`` dictionary of the main
+table. ``--embed`` also writes 768d EmbeddingGemma 2 vectors to the sqlite-vec
+``chunk_vectors`` table, which the hybrid query path needs.
 
 Not evolvable (PLAN.md appendix B): RRSI candidates run in git worktrees of this
 repo and must never read or edit the index or its builder. The index lives in an
 absolute cache dir for the same reason -- a file inside the worktree would be
 rebuilt (or corrupted) by every candidate.
+
+Chunker v5: the ``numbers`` column, the trigram table and the unicode61 tokenizer
+are a hard schema break. The tables are rebuilt at the end of every domain
+build, resumed or not.
 """
 
 from __future__ import annotations
@@ -56,16 +62,19 @@ INDEX_DIR = (
 MIN_TOK, MAX_TOK, OVERLAP_TOK = 512, 800, 80
 STRAY_TOK = 32  # footer/page-number leftovers, folded into a neighbour chunk
 BREADCRUMB_CHARS = 200  # embedding title cap; long filenames would starve the text
-CHUNKER_VERSION = 4  # v4 table address columns, header labels, one sheet per chunk
+CHUNKER_VERSION = 5  # v5 numbers column, trigram table, unicode61 FTS
 LABEL_CHARS = 60  # longest header label in a rendered row
 SUFFIXES = {".md": "md", ".xlsx": "xlsx", ".csv": "csv"}
 HEADING = re.compile(r"^(#{1,6})\s+(\S.*?)\s*$")
 CJK = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+NUMBER = re.compile(r"\d+(?:[.,]\d+)*")  # numeric literal inside text
 
 SCHEMA = """
-DROP TABLE IF EXISTS meta;
-DROP TABLE IF EXISTS chunks;
+DROP TABLE IF EXISTS chunks_vocab;
+DROP TABLE IF EXISTS chunks_trigram;
 DROP TABLE IF EXISTS chunks_fts;
+DROP TABLE IF EXISTS chunks;
+DROP TABLE IF EXISTS meta;
 CREATE TABLE meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -79,12 +88,17 @@ CREATE TABLE chunks (
     heading_path TEXT NOT NULL,
     text TEXT NOT NULL,  -- original text; what retrieval returns
     cjk TEXT NOT NULL,  -- cjk_split(text): searchable copy for CJK phrase queries
+    numbers TEXT NOT NULL,  -- normalize_numbers(text): canonical numeric literals
     sheet TEXT,  -- xlsx worksheet of the chunk; NULL for md and csv
     row INTEGER,  -- first row of the chunk: worksheet row (xlsx), record (csv); NULL for md
     row_end INTEGER  -- last row of the chunk, same coordinate as row; NULL for md
 );
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
-    text, cjk, content='chunks', content_rowid='chunk_id', tokenize='porter unicode61');
+    text, cjk, numbers,
+    content='chunks', content_rowid='chunk_id', tokenize='unicode61');
+CREATE VIRTUAL TABLE chunks_trigram USING fts5(
+    text, numbers, content='chunks', content_rowid='chunk_id', tokenize='trigram');
+CREATE VIRTUAL TABLE chunks_vocab USING fts5vocab(chunks_fts, 'row');
 """
 
 VECTOR_SCHEMA = f"""
@@ -137,6 +151,40 @@ def cjk_split(text: str) -> str:
     are already in `text`, so only the CJK characters are copied here.
     """
     return " ".join(CJK.findall(text))
+
+
+def canonical_number(raw: str) -> str:
+    """One numeric literal in a comparable form.
+
+    Both separators: the last is the decimal separator.
+    One separator: three digits on the right with at most three digits on the
+    left is a thousands group; otherwise it is a decimal separator.
+    The fraction drops trailing zeros. ``1,234`` and ``1.234`` are ambiguous
+    and both read as ``1234``; the raw form stays searchable through the legacy
+    OR fallback.
+    """
+    if "." in raw and "," in raw:
+        decimal = "." if raw.rfind(".") > raw.rfind(",") else ","
+    elif "." in raw or "," in raw:
+        separator = "." if "." in raw else ","
+        groups = raw.split(separator)
+        if all(len(group) == 3 for group in groups[1:]) and len(groups[0]) <= 3:
+            return "".join(groups)
+        decimal = separator
+    else:
+        return raw
+    thousands = "," if decimal == "." else "."
+    integer, _, fraction = raw.replace(thousands, "").rpartition(decimal)
+    fraction = fraction.rstrip("0")
+    return f"{integer}.{fraction}" if fraction else integer
+
+
+def normalize_numbers(text: str) -> str:
+    """Space-separated canonical numbers of ``text``, first occurrence order."""
+    numbers: dict[str, None] = {}
+    for match in NUMBER.finditer(text):
+        numbers.setdefault(canonical_number(match.group()), None)
+    return " ".join(numbers)
 
 
 def breadcrumb(*parts: str) -> str:
@@ -799,6 +847,7 @@ def build_domain(
                         chunk.heading_path,
                         chunk.text,
                         cjk_split(chunk.text),
+                        normalize_numbers(chunk.text),
                         chunk.sheet,
                         chunk.row,
                         chunk.row_end,
@@ -812,8 +861,8 @@ def build_domain(
                 next_id += 1
             con.executemany(
                 "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
-                " line_end, heading_path, text, cjk, sheet, row, row_end)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " line_end, heading_path, text, cjk, numbers, sheet, row, row_end)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             if embedder is not None and pending:
@@ -846,6 +895,7 @@ def build_domain(
         if pending:
             _write_vectors(con, embedder, pending)
         con.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+        con.execute("INSERT INTO chunks_trigram(chunks_trigram) VALUES ('rebuild')")
         con.commit()
     except BaseException:
         con.close()
