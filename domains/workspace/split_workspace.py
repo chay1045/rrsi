@@ -48,6 +48,7 @@ evolve from the remainder.
 
 Usage: HARVEY_LAB_ROOT=/path/to/harvey-labs python3 split_workspace.py
 """
+
 import json
 import os
 import subprocess
@@ -66,13 +67,19 @@ def _cfg() -> dict:
 
 
 def lab_root() -> str:
-    return os.environ.get("HARVEY_LAB_ROOT", _cfg().get("harvey_lab_root") or "harvey-labs")
+    return os.environ.get(
+        "HARVEY_LAB_ROOT", _cfg().get("harvey_lab_root") or "harvey-labs"
+    )
 
 
 def checkout_commit(root: str) -> str:
     try:
-        return subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
-                              capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", root, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
     except Exception:
         return ""
 
@@ -93,7 +100,9 @@ def build_split(root: str) -> tuple:
     tasks_dir = os.path.join(root, "tasks")
     cands = defaultdict(list)
     for dirpath, _, filenames in os.walk(tasks_dir):
-        if "task.json" not in filenames or not os.path.isdir(os.path.join(dirpath, "documents")):
+        if "task.json" not in filenames or not os.path.isdir(
+            os.path.join(dirpath, "documents")
+        ):
             continue
         rel = os.path.relpath(dirpath, tasks_dir)
         try:
@@ -104,8 +113,11 @@ def build_split(root: str) -> tuple:
         if not crit or len(crit) > MAX_CRIT:
             continue
         docs = os.path.join(dirpath, "documents")
-        size = sum(os.path.getsize(os.path.join(r, f))
-                   for r, _, fs in os.walk(docs) for f in fs)
+        size = sum(
+            os.path.getsize(os.path.join(r, f))
+            for r, _, fs in os.walk(docs)
+            for f in fs
+        )
         if size > MAX_DOC_BYTES:
             continue
         cands[rel.split("/")[0]].append((rel, len(crit)))
@@ -134,9 +146,11 @@ def build_split(root: str) -> tuple:
     out = {
         "mode": "workspace_train_v1",
         "tasks": split,
-        "smoke": split["evolve"][:2],   # cheap pipe checks come from the evolve set
-        "meta": {"n": {k: len(v) for k, v in split.items()},
-                 "harvey_lab_commit": checkout_commit(root)},
+        "smoke": split["evolve"][:2],  # cheap pipe checks come from the evolve set
+        "meta": {
+            "n": {k: len(v) for k, v in split.items()},
+            "harvey_lab_commit": checkout_commit(root),
+        },
     }
     return out, report
 
@@ -148,8 +162,11 @@ def write_split(path: str = OUT, root=None) -> dict:
         raise SystemExit(f"no Harvey LAB checkout at {root} (set HARVEY_LAB_ROOT)")
     pin, head = _cfg().get("harvey_lab_commit") or "", checkout_commit(root)
     if pin and head and head != pin:
-        print(f"[split_workspace] warning: checkout is at {head[:9]}; the split reported in "
-              f"the paper was generated at {pin[:9]}", file=sys.stderr)
+        print(
+            f"[split_workspace] warning: checkout is at {head[:9]}; the split reported in "
+            f"the paper was generated at {pin[:9]}",
+            file=sys.stderr,
+        )
     out, report = build_split(root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:

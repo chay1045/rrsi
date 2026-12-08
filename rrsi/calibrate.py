@@ -71,6 +71,7 @@ def bootstrap_se(ev: EvalResult, reps: int = 2000, seed: int = 7) -> float:
 def pooled(evals: list[EvalResult]) -> EvalResult:
     """Concatenate the trials of several evaluations of the same harness."""
     from .evaluate import TaskResult, aggregate
+
     per: dict = {}
     for ev in evals:
         for t, tr in ev.per_task.items():
@@ -88,7 +89,7 @@ def calibrate(evals: list[EvalResult], z: float = 2.0, reps: int = 2000) -> dict
         raise ValueError("no base evaluations")
     if len(evals) >= 2:
         scores = [e.S for e in evals]
-        diffs = [abs(a - b) for i, a in enumerate(scores) for b in scores[i + 1:]]
+        diffs = [abs(a - b) for i, a in enumerate(scores) for b in scores[i + 1 :]]
         sd_null = st.stdev(scores) * math.sqrt(2) if len(scores) > 1 else 0.0
         method = "repeated base evaluations"
         observed = {"S_per_eval": scores, "max_abs_diff": max(diffs)}
@@ -101,11 +102,20 @@ def calibrate(evals: list[EvalResult], z: float = 2.0, reps: int = 2000) -> dict
     sd_boot = math.sqrt(2) * se * math.sqrt(pooled_ev.k / evals[0].k)
     # With repeated evals prefer the direct observation unless it is degenerate.
     sd_use = sd_null if (len(evals) >= 2 and sd_null > 0) else sd_boot
-    return {"delta": round(z * sd_use, 6), "z": z, "sd_null": round(sd_use, 6),
-            "sd_null_bootstrap": round(sd_boot, 6), "se_bootstrap": round(se, 6),
-            "method": method, "n_evals": len(evals), "k": evals[0].k,
-            "n_tasks": len(pooled_ev.per_task), "S_base": round(evals[0].S, 6),
-            "C_base": evals[0].C, **observed}
+    return {
+        "delta": round(z * sd_use, 6),
+        "z": z,
+        "sd_null": round(sd_use, 6),
+        "sd_null_bootstrap": round(sd_boot, 6),
+        "se_bootstrap": round(se, 6),
+        "method": method,
+        "n_evals": len(evals),
+        "k": evals[0].k,
+        "n_tasks": len(pooled_ev.per_task),
+        "S_base": round(evals[0].S, 6),
+        "C_base": evals[0].C,
+        **observed,
+    }
 
 
 def write(path: Path | str, cal: dict) -> None:

@@ -89,9 +89,13 @@ def all_tasks() -> list[dict]:
     out = []
     for td in sorted(BENCH.glob("*/*")):
         if (td / "frontier_eval").is_dir():
-            out.append({"id": td.name,
-                        "domain": td.parent.name.replace("EngDesignOpen_", ""),
-                        "dir": str(td)})
+            out.append(
+                {
+                    "id": td.name,
+                    "domain": td.parent.name.replace("EngDesignOpen_", ""),
+                    "dir": str(td),
+                }
+            )
     return out
 
 
@@ -192,8 +196,11 @@ async def run_trial(task: dict, trial: int, job: str, sem: asyncio.Semaphore) ->
         # and candidate must draw the same route for the same task.
         eps = config.POLICY_ENDPOINTS
         h = int(hashlib.md5(tid.encode()).hexdigest()[:8], 16)
-        ep = eps[(h + trial) % len(eps)] if eps else {
-            "model": config.ORCHESTRATOR_MODEL, "extra_args": {}}
+        ep = (
+            eps[(h + trial) % len(eps)]
+            if eps
+            else {"model": config.ORCHESTRATOR_MODEL, "extra_args": {}}
+        )
         run_input = AgentRunInput(
             trajectory_id=f"engd-{job}-{tid}-t{trial}",
             initial_messages=[
@@ -203,8 +210,10 @@ async def run_trial(task: dict, trial: int, job: str, sem: asyncio.Semaphore) ->
             mcp_gateway_url=config.GATEWAY_URL,
             mcp_gateway_auth_token=None,
             orchestrator_model=ep["model"],
-            orchestrator_extra_args={**config.ORCHESTRATOR_EXTRA_ARGS,
-                                     **ep["extra_args"]},
+            orchestrator_extra_args={
+                **config.ORCHESTRATOR_EXTRA_ARGS,
+                **ep["extra_args"],
+            },
             agent_config_values=dict(config.AGENT_CONFIG_VALUES),
         )
 
@@ -212,8 +221,9 @@ async def run_trial(task: dict, trial: int, job: str, sem: asyncio.Semaphore) ->
         t0 = time.time()
         status, output = "error", None
         try:
-            output = await asyncio.wait_for(impl(run_input),
-                                            timeout=config.TIMEOUT_PER_TASK)
+            output = await asyncio.wait_for(
+                impl(run_input), timeout=config.TIMEOUT_PER_TASK
+            )
             status = str(output.status)
         except asyncio.TimeoutError:
             status = "timeout"
@@ -223,15 +233,21 @@ async def run_trial(task: dict, trial: int, job: str, sem: asyncio.Semaphore) ->
             traceback.print_exc()
         wall = time.time() - t0
 
-        meta = {"id": tid, "trial": trial, "status": status,
-                "domain": task["domain"], "wall_s": round(wall, 1),
-                "model": ep["model"],
-                "vertex_project": ep["extra_args"].get("vertex_project")}
+        meta = {
+            "id": tid,
+            "trial": trial,
+            "status": status,
+            "domain": task["domain"],
+            "wall_s": round(wall, 1),
+            "model": ep["model"],
+            "vertex_project": ep["extra_args"].get("vertex_project"),
+        }
         if output is not None:
             try:
                 dump = output.model_dump(mode="json")
                 (out_dir / "traj.json").write_text(
-                    json.dumps(dump, indent=1, default=str))
+                    json.dumps(dump, indent=1, default=str)
+                )
                 meta["n_messages"] = len(dump.get("messages") or [])
                 meta["usage"] = dump.get("usage") or {}
                 meta["total_tokens"] = _total_tokens(meta["usage"])
@@ -243,9 +259,12 @@ async def run_trial(task: dict, trial: int, job: str, sem: asyncio.Semaphore) ->
         meta["no_payload"] = not wrote
         (out_dir / "meta.json").write_text(json.dumps(meta, indent=1))
         shutil.rmtree(ws, ignore_errors=True)
-        print(f"[done] {tid} t{trial} status={status} "
-              f"payload={len(text)}c{' NONE' if not wrote else ''} "
-              f"{wall:.0f}s", flush=True)
+        print(
+            f"[done] {tid} t{trial} status={status} "
+            f"payload={len(text)}c{' NONE' if not wrote else ''} "
+            f"{wall:.0f}s",
+            flush=True,
+        )
         return meta
 
 
@@ -268,9 +287,12 @@ async def main():
 
     todo = [(t, k) for t in tasks for k in range(args.n)]
     pending = [x for x in todo if not is_done(trial_dir(args.job, x[0]["id"], x[1]))]
-    print(f"[run] job={args.job} tasks={len(tasks)} x{args.n} "
-          f"({len(pending)} pending) model={config.ORCHESTRATOR_MODEL} "
-          f"gateway={config.GATEWAY_URL} conc={args.concurrency}", flush=True)
+    print(
+        f"[run] job={args.job} tasks={len(tasks)} x{args.n} "
+        f"({len(pending)} pending) model={config.ORCHESTRATOR_MODEL} "
+        f"gateway={config.GATEWAY_URL} conc={args.concurrency}",
+        flush=True,
+    )
 
     sem = asyncio.Semaphore(args.concurrency)
     results = await asyncio.gather(*(run_trial(t, k, args.job, sem) for t, k in todo))

@@ -204,11 +204,18 @@ def code_exec(code: str, workdir: str | None = None) -> dict:
             timeout=CODE_EXEC_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
-        return {"success": False, "output": f"Error: timed out after {CODE_EXEC_TIMEOUT}s"}
+        return {
+            "success": False,
+            "output": f"Error: timed out after {CODE_EXEC_TIMEOUT}s",
+        }
     out = proc.stdout + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     if len(out) > MAX_READ_CHARS:
         out = out[:MAX_READ_CHARS] + f"\n[output truncated at {MAX_READ_CHARS} chars]"
-    return {"success": proc.returncode == 0, "output": out, "returncode": proc.returncode}
+    return {
+        "success": proc.returncode == 0,
+        "output": out,
+        "returncode": proc.returncode,
+    }
 
 
 # ---------------------------------------------------------------------------- #
@@ -235,7 +242,10 @@ def _register_web_search():
 if os.environ.get("ENABLE_WEB_SEARCH", "0") == "1":
     _ws_decorator = mcp.tool
 else:
-    _ws_decorator = lambda f: f  # not registered: closed-workspace benchmark
+
+    def _ws_decorator(f):
+        # not registered: closed-workspace benchmark
+        return f
 
 
 @_ws_decorator
@@ -273,7 +283,7 @@ def web_search(query: str, k: int = 5) -> str:
             seg_text = sup.segment.text or ""
         except Exception:  # noqa: BLE001
             seg_text = ""
-        for idx in (sup.grounding_chunk_indices or []):
+        for idx in sup.grounding_chunk_indices or []:
             text_by_chunk.setdefault(idx, seg_text)
 
     lines = [f"ANSWER:\n{answer}\n", "SOURCES:"]

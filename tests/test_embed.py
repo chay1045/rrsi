@@ -1,6 +1,6 @@
 """Issue #14: EmbeddingGemma 2 prefixes and the pre-write finite check.
 
-    python3 -m pytest -q tests/test_embed.py
+python3 -m pytest -q tests/test_embed.py
 """
 
 import sys
@@ -21,9 +21,11 @@ spec.loader.exec_module(embed)
 
 def test_official_task_prefixes():
     assert embed.query_text("what is the margin?") == (
-        "task: question answering | query: what is the margin?")
+        "task: question answering | query: what is the margin?"
+    )
     assert embed.document_text("Report > Costs", "the margin was 10.37 pp") == (
-        "title: Report > Costs | text: the margin was 10.37 pp")
+        "title: Report > Costs | text: the margin was 10.37 pp"
+    )
     assert embed.document_text(None, "plain") == "title: none | text: plain"
 
 

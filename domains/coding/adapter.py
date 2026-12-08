@@ -48,10 +48,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE))
-from rrsi.domain import Domain          # noqa: E402
-from rrsi.evaluate import TaskResult    # noqa: E402
-import briefs                            # noqa: E402
-import render                            # noqa: E402
+from rrsi.domain import Domain  # noqa: E402
+from rrsi.evaluate import TaskResult  # noqa: E402
+import briefs  # noqa: E402
+import render  # noqa: E402
 
 CFG = json.loads((HERE / "rrsi.json").read_text())
 PYBIN = os.environ.get("RRSI_CODING_PYTHON", str(HERE / ".venv" / "bin" / "python"))
@@ -76,8 +76,11 @@ def _reward(result: dict) -> float | None:
     return float(val) if val is not None else None
 
 
-_INFRA_EXC = re.compile(r"docker|compose|image|pull|registry|no space left|connection refused|"
-                        r"daemon|network .* (not found|already exists)", re.I)
+_INFRA_EXC = re.compile(
+    r"docker|compose|image|pull|registry|no space left|connection refused|"
+    r"daemon|network .* (not found|already exists)",
+    re.I,
+)
 
 
 def infra_failure(result: dict) -> bool:
@@ -107,9 +110,15 @@ class CodingDomain(Domain):
     name = "coding"
     harness_path = "../../third_party/harbor_terminus2"
     source_exts = {".py", ".txt", ".md", ".json", ".sh"}
-    briefs = {k: v.replace("{policy}", CFG.get("policy_label", "the frozen policy"))
-              for k, v in {"analyst": briefs.ANALYST, "digester": briefs.DIGESTER,
-                           "proposer": briefs.PROPOSER, "critic": briefs.CRITIC}.items()}
+    briefs = {
+        k: v.replace("{policy}", CFG.get("policy_label", "the frozen policy"))
+        for k, v in {
+            "analyst": briefs.ANALYST,
+            "digester": briefs.DIGESTER,
+            "proposer": briefs.PROPOSER,
+            "critic": briefs.CRITIC,
+        }.items()
+    }
     critic_patterns = [
         (r"/tests\b", "verifier tests path in diff"),
         (r"test_outputs", "verifier test file reference in diff"),
@@ -120,75 +129,148 @@ class CodingDomain(Domain):
         (r"/logs/verifier", "verifier logs path in diff"),
     ]
     component_signals = [
-        ("memory",          [r"TBMH_STATE_DIR"]),
-        ("subagent",        [r"generate_response"]),
-        ("context_mgmt",    [r"_summarize", r"summariz", r"proactive_summarization",
-                             r"unwind", r"free_tokens"]),
-        ("output_plumbing", [r"_limit_output_length", r"terminal_output", r"truncat",
-                             r"_collapse", r"paste.?buffer", r"load-?buffer"]),
-        ("control_flow",    [r"_run_agent_loop", r"episode", r"is_task_complete",
-                             r"_pending_completion", r"keystrokes"]),
-        ("config",          [r"= *\d+ *#", r"threshold", r"max_bytes", r"duration"]),
-        ("prompt",          [r"templates/.*\.txt", r"_VERIFICATION", r"_get_.*hint",
-                             r"prompt", r"system"]),
+        ("memory", [r"TBMH_STATE_DIR"]),
+        ("subagent", [r"generate_response"]),
+        (
+            "context_mgmt",
+            [
+                r"_summarize",
+                r"summariz",
+                r"proactive_summarization",
+                r"unwind",
+                r"free_tokens",
+            ],
+        ),
+        (
+            "output_plumbing",
+            [
+                r"_limit_output_length",
+                r"terminal_output",
+                r"truncat",
+                r"_collapse",
+                r"paste.?buffer",
+                r"load-?buffer",
+            ],
+        ),
+        (
+            "control_flow",
+            [
+                r"_run_agent_loop",
+                r"episode",
+                r"is_task_complete",
+                r"_pending_completion",
+                r"keystrokes",
+            ],
+        ),
+        ("config", [r"= *\d+ *#", r"threshold", r"max_bytes", r"duration"]),
+        (
+            "prompt",
+            [
+                r"templates/.*\.txt",
+                r"_VERIFICATION",
+                r"_get_.*hint",
+                r"prompt",
+                r"system",
+            ],
+        ),
     ]
 
     def __init__(self):
-        self._tasks = [x.strip() for x in (HERE / "data" / "tb21_tasks.txt")
-                       .read_text().splitlines() if x.strip()]
+        self._tasks = [
+            x.strip()
+            for x in (HERE / "data" / "tb21_tasks.txt").read_text().splitlines()
+            if x.strip()
+        ]
         self.critic_patterns = list(self.critic_patterns) + [
-            (rf"(?<![\w-]){re.escape(n)}(?![\w-])", f"benchmark task name '{n}' in diff")
-            for n in self._tasks]
+            (
+                rf"(?<![\w-]){re.escape(n)}(?![\w-])",
+                f"benchmark task name '{n}' in diff",
+            )
+            for n in self._tasks
+        ]
 
     # ---- task sets ---------------------------------------------------------
     def evolve_ids(self) -> list[str]:
         return list(self._tasks)
 
     def heldout_ids(self) -> list[str]:
-        return []          # SWE-bench Verified is run as a separate harbor dataset
+        return []  # SWE-bench Verified is run as a separate harbor dataset
 
     def smoke_ids(self, incumbent_per_task=None) -> list[str]:
         return list(CFG["smoke_tasks"])
 
     # ---- Evaluate ----------------------------------------------------------
-    def _harbor(self, root: Path, runs_dir: Path, job: str, ids: list[str] | None,
-                k: int, dataset: str, log_prefix: str) -> None:
+    def _harbor(
+        self,
+        root: Path,
+        runs_dir: Path,
+        job: str,
+        ids: list[str] | None,
+        k: int,
+        dataset: str,
+        log_prefix: str,
+    ) -> None:
         jobs = runs_dir / "jobs"
         jobs.mkdir(parents=True, exist_ok=True)
         jdir = jobs / job
         if jdir.exists():
-            n_have = sum(1 for rj in jdir.glob("*/result.json")
-                         if not infra_failure(_load_result(rj.parent) or {}))
+            n_have = sum(
+                1
+                for rj in jdir.glob("*/result.json")
+                if not infra_failure(_load_result(rj.parent) or {})
+            )
             n_want = len(ids if ids is not None else self._tasks) * k
             if n_have >= n_want:
-                print(f"[coding] job {job} already complete ({n_have} trials); not re-running",
-                      flush=True)
+                print(
+                    f"[coding] job {job} already complete ({n_have} trials); not re-running",
+                    flush=True,
+                )
                 return
             # harbor cannot resume a job; a partial dir (killed run, or an earlier
             # candidate under the same name) would be scored as mostly-missing.
             stale = jdir.with_name(f"{job}.stale.{int(time.time())}")
             jdir.rename(stale)
-            print(f"[coding] job {job} was incomplete ({n_have}/{n_want} trials); moved to "
-                  f"{stale.name} and re-running from scratch", flush=True)
+            print(
+                f"[coding] job {job} was incomplete ({n_have}/{n_want} trials); moved to "
+                f"{stale.name} and re-running from scratch",
+                flush=True,
+            )
         script = root / "domains" / "coding" / "scripts" / "run_eval.sh"
-        cmd = [str(script), job, dataset, str(k), str(CFG.get("concurrency", 10)),
-               "--jobs-dir", str(jobs)]
+        cmd = [
+            str(script),
+            job,
+            dataset,
+            str(k),
+            str(CFG.get("concurrency", 10)),
+            "--jobs-dir",
+            str(jobs),
+        ]
         if ids is not None and set(ids) != set(self._tasks):
             for t in ids:
                 cmd += ["-i", f"terminal-bench/{t}"]
-        env = {**os.environ, "RRSI_CODING_ROOT": str(root / "domains" / "coding"),
-               "RRSI_CODING_VENV": str((HERE / ".venv").resolve()),
-               "MODEL": CFG.get("policy_model", "vertex_ai/gemini-3.5-flash")}
+        env = {
+            **os.environ,
+            "RRSI_CODING_ROOT": str(root / "domains" / "coding"),
+            "RRSI_CODING_VENV": str((HERE / ".venv").resolve()),
+            "MODEL": CFG.get("policy_model", "vertex_ai/gemini-3.5-flash"),
+        }
         log = runs_dir / "logs" / f"{log_prefix or job}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a") as lf:
-            r = subprocess.run(cmd, cwd=str(root / "domains" / "coding"),
-                               stdout=lf, stderr=subprocess.STDOUT, env=env)
+            r = subprocess.run(
+                cmd,
+                cwd=str(root / "domains" / "coding"),
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                env=env,
+            )
         if r.returncode != 0:
             print(f"[coding] WARNING harbor rc={r.returncode} (see {log})", flush=True)
 
     def run(self, root, runs_dir, job, ids, k, log_prefix=""):
-        self._harbor(Path(root), Path(runs_dir), job, ids, k, CFG["dataset"], log_prefix)
+        self._harbor(
+            Path(root), Path(runs_dir), job, ids, k, CFG["dataset"], log_prefix
+        )
 
     def _trials(self, runs_dir: Path, job: str) -> dict[str, list[Path]]:
         by_task: dict[str, list[Path]] = {}
@@ -214,7 +296,7 @@ class CodingDomain(Domain):
             for td in dirs:
                 res = _load_result(td) or {}
                 if infra_failure(res):
-                    continue                  # counted as missing below
+                    continue  # counted as missing below
                 rw = _reward(res)
                 rewards.append(rw if rw is not None else 0.0)
                 toks.append(_tokens(res))
@@ -223,11 +305,17 @@ class CodingDomain(Domain):
             toks += [None] * missing
             passes = sum(1 for x in rewards if x == 1.0)
             total_pass += passes
-            per[t] = TaskResult(rewards=rewards, tokens=toks, missing=missing,
-                                extra={"passes": passes,
-                                       "trial_dirs": [str(d) for d in dirs]})
-        return per, {"total_passes": total_pass, "n_trials": len(ids) * k,
-                     "pass_rate": total_pass / max(1, len(ids) * k)}
+            per[t] = TaskResult(
+                rewards=rewards,
+                tokens=toks,
+                missing=missing,
+                extra={"passes": passes, "trial_dirs": [str(d) for d in dirs]},
+            )
+        return per, {
+            "total_passes": total_pass,
+            "n_trials": len(ids) * k,
+            "pass_rate": total_pass / max(1, len(ids) * k),
+        }
 
     # ---- evidence ----------------------------------------------------------
     def load_trial(self, runs_dir, job, task_id, trial):
@@ -236,40 +324,65 @@ class CodingDomain(Domain):
             return None
         res = _load_result(dirs[trial]) or {}
         meta = (res.get("agent_result") or {}).get("metadata") or {}
-        return {"task_id": task_id, "trial_dir": str(dirs[trial]),
-                "reward": _reward(res), "episodes": meta.get("n_episodes"),
-                "exception": (str(res.get("exception_info"))[:200]
-                              if res.get("exception_info") else None)}
+        return {
+            "task_id": task_id,
+            "trial_dir": str(dirs[trial]),
+            "reward": _reward(res),
+            "episodes": meta.get("n_episodes"),
+            "exception": (
+                str(res.get("exception_info"))[:200]
+                if res.get("exception_info")
+                else None
+            ),
+        }
 
     def render_trace(self, rec, detail=False):
         return render.render_full(rec, detail=detail)
 
     def task_row(self, task_id, rec, tr):
-        return (f"{task_id} | rewards={tr.rewards if tr else '?'} | "
-                f"rendered_trial_reward={rec.get('reward')} | "
-                f"episodes={rec.get('episodes')} | exception={str(rec.get('exception'))[:60]}")
+        return (
+            f"{task_id} | rewards={tr.rewards if tr else '?'} | "
+            f"rendered_trial_reward={rec.get('reward')} | "
+            f"episodes={rec.get('episodes')} | exception={str(rec.get('exception'))[:60]}"
+        )
 
     # ---- gates -------------------------------------------------------------
     def smoke(self, root, runs_dir, job, ids):
         root, runs_dir = Path(root), Path(runs_dir)
         cdir = root / "domains" / "coding"
-        comp = subprocess.run([PYBIN, "-m", "compileall", "-q", str(self.harness_dir(root))],
-                              capture_output=True, text=True)
+        comp = subprocess.run(
+            [PYBIN, "-m", "compileall", "-q", str(self.harness_dir(root))],
+            capture_output=True,
+            text=True,
+        )
         if comp.returncode != 0:
-            return False, {"stage": "compile", "detail": (comp.stdout + comp.stderr)[-1500:]}
-        code = ("from pathlib import Path\nfrom harbor_terminus2 import AgentHarness\n"
-                "a = AgentHarness(logs_dir=Path('/tmp/rrsi_ctor_check'), "
-                f"model_name='{CFG.get('policy_model', 'vertex_ai/gemini-3.5-flash')}')\n"
-                "assert AgentHarness.name() == 'rrsi-terminus2'\nprint('CTOR_OK')\n")
-        ctor = subprocess.run([PYBIN, "-c", code], cwd=str(cdir), capture_output=True,
-                              text=True, env={**os.environ, "PYTHONPATH": str(root / "third_party")})
+            return False, {
+                "stage": "compile",
+                "detail": (comp.stdout + comp.stderr)[-1500:],
+            }
+        code = (
+            "from pathlib import Path\nfrom harbor_terminus2 import AgentHarness\n"
+            "a = AgentHarness(logs_dir=Path('/tmp/rrsi_ctor_check'), "
+            f"model_name='{CFG.get('policy_model', 'vertex_ai/gemini-3.5-flash')}')\n"
+            "assert AgentHarness.name() == 'rrsi-terminus2'\nprint('CTOR_OK')\n"
+        )
+        ctor = subprocess.run(
+            [PYBIN, "-c", code],
+            cwd=str(cdir),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(root / "third_party")},
+        )
         if "CTOR_OK" not in ctor.stdout:
-            return False, {"stage": "ctor", "detail": (ctor.stderr or ctor.stdout)[-1200:]}
+            return False, {
+                "stage": "ctor",
+                "detail": (ctor.stderr or ctor.stdout)[-1200:],
+            }
         jdir = runs_dir / "jobs" / job
         subprocess.run(["rm", "-rf", str(jdir)])
         self._harbor(root, runs_dir, job, ids, 1, CFG["dataset"], job)
         found, details = 0, {}
-        for td in (jdir.glob("*") if jdir.exists() else []):
+        for td in jdir.glob("*") if jdir.exists() else []:
             res = _load_result(td)
             if res is None:
                 continue

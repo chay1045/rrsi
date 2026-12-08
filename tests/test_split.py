@@ -55,8 +55,11 @@ class FakeTask:
 
 
 def corpus(per_domain: int = 10) -> dict:
-    return {(domain, f"q_{index:04d}"): FakeTask(domain, f"q_{index:04d}")
-            for domain in DOMAINS for index in range(per_domain)}
+    return {
+        (domain, f"q_{index:04d}"): FakeTask(domain, f"q_{index:04d}")
+        for domain in DOMAINS
+        for index in range(per_domain)
+    }
 
 
 def test_counts_coverage_and_disjoint():
@@ -65,8 +68,7 @@ def test_counts_coverage_and_disjoint():
     assert split["counts"] == {"smoke": 8, "evolve": 24, "heldout": 24}
     for name, size in split["counts"].items():
         assert len(split[name]) == size
-        assert {task_id.rpartition("/")[0]
-                for task_id in split[name]} == set(DOMAINS)
+        assert {task_id.rpartition("/")[0] for task_id in split[name]} == set(DOMAINS)
 
     all_ids = split["smoke"] + split["evolve"] + split["heldout"]
     assert len(all_ids) == len(set(all_ids)) == 56
@@ -99,8 +101,7 @@ def test_write_and_load_roundtrip(tmp_path):
     written = agora_split.write_split(corpus(), split_path=path, sha_path=sha)
 
     assert agora_split.load_split(path, sha) == written
-    assert sha.read_text().split()[0] == hashlib.sha256(
-        path.read_bytes()).hexdigest()
+    assert sha.read_text().split()[0] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_tampered_split_is_refused(tmp_path):

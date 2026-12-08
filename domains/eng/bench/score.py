@@ -74,8 +74,9 @@ HARD_DROP_DELTA = METRIC.get("hard_drop_delta", 0.50)
 
 
 def all_task_ids() -> list[str]:
-    return sorted(td.name for td in BENCH.glob("*/*")
-                  if (td / "frontier_eval").is_dir())
+    return sorted(
+        td.name for td in BENCH.glob("*/*") if (td / "frontier_eval").is_dir()
+    )
 
 
 def split() -> dict:
@@ -112,15 +113,19 @@ def trial_records(job: str, task_id: str) -> list[dict]:
             meta = json.loads((trial / "meta.json").read_text())
         except Exception:  # noqa: BLE001
             pass
-        out.append({"graded": True,
-                    "score": float(d.get("combined_score") or 0.0),
-                    "passed": bool(d.get("passed")),
-                    "valid": float(d.get("valid") or 0.0),
-                    "vstatus": d.get("status"),
-                    "no_payload": bool(meta.get("no_payload")),
-                    "tokens": meta.get("total_tokens"),
-                    "wall_s": meta.get("wall_s"),
-                    "status": meta.get("status")})
+        out.append(
+            {
+                "graded": True,
+                "score": float(d.get("combined_score") or 0.0),
+                "passed": bool(d.get("passed")),
+                "valid": float(d.get("valid") or 0.0),
+                "vstatus": d.get("status"),
+                "no_payload": bool(meta.get("no_payload")),
+                "tokens": meta.get("total_tokens"),
+                "wall_s": meta.get("wall_s"),
+                "status": meta.get("status"),
+            }
+        )
     return out
 
 
@@ -168,11 +173,21 @@ def score_job(job: str, ids: list[str], n: int) -> dict:
         "n_expected_trials": n_exp,
         "missing_trials": missing,
         "ungraded_trials": ungraded,
-        "mean_score": (sum(t["mean"] for t in per_task.values()) / len(ids)) if ids else 0.0,
+        "mean_score": (sum(t["mean"] for t in per_task.values()) / len(ids))
+        if ids
+        else 0.0,
         "total_passes": sum(t["passes"] for t in per_task.values()),
-        "pass_rate": (sum(t["pass_rate"] for t in per_task.values()) / len(ids)) if ids else 0.0,
-        "valid_rate": (sum(t["valid_rate"] for t in per_task.values()) / len(ids)) if ids else 0.0,
-        "no_payload_rate": (sum(t["no_payload_rate"] for t in per_task.values()) / len(ids)) if ids else 0.0,
+        "pass_rate": (sum(t["pass_rate"] for t in per_task.values()) / len(ids))
+        if ids
+        else 0.0,
+        "valid_rate": (sum(t["valid_rate"] for t in per_task.values()) / len(ids))
+        if ids
+        else 0.0,
+        "no_payload_rate": (
+            sum(t["no_payload_rate"] for t in per_task.values()) / len(ids)
+        )
+        if ids
+        else 0.0,
         "mean_tokens_per_trial": (sum(toks) / len(toks)) if toks else None,
         "mean_wall_s": (sum(walls) / len(walls)) if walls else None,
         "per_task": per_task,
@@ -184,8 +199,16 @@ def paired(champ: dict, cand: dict, ids: list[str], key: str = "mean") -> dict:
     d = [cand[i][key] - champ[i][key] for i in ids if i in champ and i in cand]
     n = len(d)
     if n < 2:
-        return {"n": n, "delta": 0.0, "se": 0.0, "t": 0.0,
-                "hard_drops": [], "big_gains": [], "improved": [], "worsened": []}
+        return {
+            "n": n,
+            "delta": 0.0,
+            "se": 0.0,
+            "t": 0.0,
+            "hard_drops": [],
+            "big_gains": [],
+            "improved": [],
+            "worsened": [],
+        }
     delta = sum(d) / n
     se = st.stdev(d) / math.sqrt(n)
     used = [i for i in ids if i in champ and i in cand]
@@ -194,10 +217,12 @@ def paired(champ: dict, cand: dict, ids: list[str], key: str = "mean") -> dict:
         "delta": delta,
         "se": se,
         "t": (delta / se) if se > 1e-12 else 0.0,
-        "hard_drops": [i for i in used
-                       if cand[i][key] - champ[i][key] <= -HARD_DROP_DELTA],
-        "big_gains": [i for i in used
-                      if cand[i][key] - champ[i][key] >= HARD_DROP_DELTA],
+        "hard_drops": [
+            i for i in used if cand[i][key] - champ[i][key] <= -HARD_DROP_DELTA
+        ],
+        "big_gains": [
+            i for i in used if cand[i][key] - champ[i][key] >= HARD_DROP_DELTA
+        ],
         "improved": [i for i in used if cand[i][key] > champ[i][key]],
         "worsened": [i for i in used if cand[i][key] < champ[i][key]],
     }
@@ -214,6 +239,7 @@ def screen_subset(ids: list[str], seed: int, k: int, champ_per_task: dict) -> li
     The window rotates with the iteration so the screen is not the same 30 tasks
     every round, which would quietly turn into a second training set.
     """
+
     def band(i):
         m = (champ_per_task.get(i) or {}).get("mean", 0.0)
         return "floor" if m <= 0.05 else ("solid" if m >= 0.95 else "movable")
@@ -233,7 +259,9 @@ def screen_subset(ids: list[str], seed: int, k: int, champ_per_task: dict) -> li
     if len(out) < min(k, len(ids)):
         rest = [i for i in ids if i not in out]
         off = (seed * 13) % max(1, len(rest))
-        out += [rest[(off + j) % len(rest)] for j in range(min(k - len(out), len(rest)))]
+        out += [
+            rest[(off + j) % len(rest)] for j in range(min(k - len(out), len(rest)))
+        ]
     return sorted(set(out))
 
 

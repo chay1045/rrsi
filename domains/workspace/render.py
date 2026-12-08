@@ -36,11 +36,15 @@ def _clip(s, n):
     return s if len(s) <= n else s[:n] + f" ...[+{len(s) - n} chars]"
 
 
-def render_messages(messages: list, tool_head=TOOL_RESULT_HEAD, args_head=TOOL_ARGS_HEAD,
-                    asst_head=ASSISTANT_HEAD) -> str:
+def render_messages(
+    messages: list,
+    tool_head=TOOL_RESULT_HEAD,
+    args_head=TOOL_ARGS_HEAD,
+    asst_head=ASSISTANT_HEAD,
+) -> str:
     call_names = {}
     for m in messages:
-        for tc in (m.get("tool_calls") or []):
+        for tc in m.get("tool_calls") or []:
             if tc.get("id"):
                 call_names[tc["id"]] = (tc.get("function") or {}).get("name")
     lines, step = [], 0
@@ -53,18 +57,30 @@ def render_messages(messages: list, tool_head=TOOL_RESULT_HEAD, args_head=TOOL_A
         elif role == "assistant":
             step += 1
             if m.get("content"):
-                lines.append(f"[step {step}] ASSISTANT: {_clip(m['content'], asst_head)}")
+                lines.append(
+                    f"[step {step}] ASSISTANT: {_clip(m['content'], asst_head)}"
+                )
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                lines.append(f"[step {step}] TOOL_CALL {fn.get('name')}"
-                             f"({_clip(fn.get('arguments', ''), args_head)})")
+                lines.append(
+                    f"[step {step}] TOOL_CALL {fn.get('name')}"
+                    f"({_clip(fn.get('arguments', ''), args_head)})"
+                )
         elif role == "tool":
-            nm = m.get("name") or call_names.get(m.get("tool_call_id")) or "unknown_tool"
-            lines.append(f"[step {step}] TOOL_RESULT {nm}: {_clip(m.get('content'), tool_head)}")
+            nm = (
+                m.get("name") or call_names.get(m.get("tool_call_id")) or "unknown_tool"
+            )
+            lines.append(
+                f"[step {step}] TOOL_RESULT {nm}: {_clip(m.get('content'), tool_head)}"
+            )
     text = "\n".join(lines)
     if len(text) > MAX_CHARS:
         head, tail = int(MAX_CHARS * 0.6), int(MAX_CHARS * 0.4)
-        text = text[:head] + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n" + text[-tail:]
+        text = (
+            text[:head]
+            + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
+            + text[-tail:]
+        )
     return text
 
 
@@ -72,28 +88,37 @@ def render_grades(criteria: list) -> str:
     lines = []
     for i, c in enumerate(criteria):
         verdict = "PASS" if c.get("verdict") == "pass" else "FAIL"
-        lines.append(f"criterion {i} [{verdict}] {_clip(c.get('title') or c.get('criteria'), 400)}\n"
-                     f"  judge: {_clip(c.get('reasoning', ''), 1200)}")
+        lines.append(
+            f"criterion {i} [{verdict}] {_clip(c.get('title') or c.get('criteria'), 400)}\n"
+            f"  judge: {_clip(c.get('reasoning', ''), 1200)}"
+        )
     return "\n".join(lines)
 
 
 def render_full(rec: dict, detail: bool = False) -> str:
     tr = rec.get("trajectory") or {}
     usage = tr.get("usage") or {}
-    caps = ({"tool_head": 4000, "args_head": 1200, "asst_head": 4000} if detail else {})
+    caps = {"tool_head": 4000, "args_head": 1200, "asst_head": 4000} if detail else {}
     msgs = tr.get("messages") or []
     scores = rec.get("scores") or {}
-    return "\n".join([
-        f"TASK: {rec.get('task_id')} | practice area: {rec.get('domain')} | "
-        f"trial: {rec.get('trial')}",
-        f"STATUS: {tr.get('status')} | steps(assistant turns): "
-        f"{sum(1 for m in msgs if m.get('role') == 'assistant')} | "
-        f"compactions: {usage.get('compaction_count')} | total_tokens: {usage.get('total_tokens')}",
-        f"CRITERIA: {scores.get('passed')} / {scores.get('total')} passed "
-        f"(all_pass={scores.get('all_pass')}) | deliverables written: "
-        f"{rec.get('output_files')}",
-        "", "=== TRAJECTORY ===", render_messages(msgs, **caps),
-        "", "=== FINAL OUTPUT ===", _clip(tr.get("output"), 6000),
-        "", "=== RUBRIC GRADING (ground truth verdicts) ===",
-        render_grades(scores.get("criteria") or []),
-    ])
+    return "\n".join(
+        [
+            f"TASK: {rec.get('task_id')} | practice area: {rec.get('domain')} | "
+            f"trial: {rec.get('trial')}",
+            f"STATUS: {tr.get('status')} | steps(assistant turns): "
+            f"{sum(1 for m in msgs if m.get('role') == 'assistant')} | "
+            f"compactions: {usage.get('compaction_count')} | total_tokens: {usage.get('total_tokens')}",
+            f"CRITERIA: {scores.get('passed')} / {scores.get('total')} passed "
+            f"(all_pass={scores.get('all_pass')}) | deliverables written: "
+            f"{rec.get('output_files')}",
+            "",
+            "=== TRAJECTORY ===",
+            render_messages(msgs, **caps),
+            "",
+            "=== FINAL OUTPUT ===",
+            _clip(tr.get("output"), 6000),
+            "",
+            "=== RUBRIC GRADING (ground truth verdicts) ===",
+            render_grades(scores.get("criteria") or []),
+        ]
+    )

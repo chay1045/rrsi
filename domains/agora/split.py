@@ -56,8 +56,9 @@ def _quotas(total: int, domains: list[str]) -> dict[str, int]:
     return {domain: base + (index < extra) for index, domain in enumerate(domains)}
 
 
-def build_split(all_tasks: dict, seed: str = SEED,
-                counts: dict[str, int] = COUNTS) -> dict:
+def build_split(
+    all_tasks: dict, seed: str = SEED, counts: dict[str, int] = COUNTS
+) -> dict:
     """Return the split for ``all_tasks`` (the mapping from ``tasks.load_tasks``)."""
     pools: dict[str, list[str]] = defaultdict(list)
     for task in all_tasks.values():
@@ -73,11 +74,12 @@ def build_split(all_tasks: dict, seed: str = SEED,
         need = sum(quotas[name][domain] for name in SETS)
         if len(ids) < need:
             raise SplitError(
-                f"{domain}: {need} tasks needed for the split, {len(ids)} available")
+                f"{domain}: {need} tasks needed for the split, {len(ids)} available"
+            )
         cursor = 0
         for name in SETS:
             size = quotas[name][domain]
-            picked[name].extend(ids[cursor:cursor + size])
+            picked[name].extend(ids[cursor : cursor + size])
             cursor += size
 
     split = {"seed": seed, "counts": dict(counts)}
@@ -123,8 +125,9 @@ def _validate(split: dict) -> None:
 
 def _dumps(split: dict) -> bytes:
     """One canonical encoding, so the digest is stable across runs."""
-    return (json.dumps(split, indent=1, sort_keys=True, ensure_ascii=False)
-            + "\n").encode("utf-8")
+    return (
+        json.dumps(split, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
 
 
 def _write(path: Path, data: bytes) -> None:
@@ -134,16 +137,22 @@ def _write(path: Path, data: bytes) -> None:
     tmp.replace(path)
 
 
-def write_split(all_tasks: dict | None = None, split_path: Path = SPLIT_PATH,
-                sha_path: Path = SHA_PATH, docs_path: Path | None = None) -> dict:
+def write_split(
+    all_tasks: dict | None = None,
+    split_path: Path = SPLIT_PATH,
+    sha_path: Path = SHA_PATH,
+    docs_path: Path | None = None,
+) -> dict:
     """Build, write and record the split; optionally write the umbrella copy."""
     split = build_split(all_tasks if all_tasks is not None else tasks.load_tasks())
     raw = _dumps(split)
     digest = hashlib.sha256(raw).hexdigest()
 
     _write(split_path, raw)
-    _write(sha_path, f"{digest}  {os.path.relpath(split_path, sha_path.parent)}\n"
-           .encode("utf-8"))
+    _write(
+        sha_path,
+        f"{digest}  {os.path.relpath(split_path, sha_path.parent)}\n".encode("utf-8"),
+    )
     if docs_path is not None:
         root = Path(docs_path).resolve().parent.parent
         line = f"{digest}  {os.path.relpath(Path(split_path).resolve(), root)}\n"
@@ -151,8 +160,7 @@ def write_split(all_tasks: dict | None = None, split_path: Path = SPLIT_PATH,
     return split
 
 
-def load_split(split_path: Path = SPLIT_PATH,
-               sha_path: Path = SHA_PATH) -> dict:
+def load_split(split_path: Path = SPLIT_PATH, sha_path: Path = SHA_PATH) -> dict:
     """Load the frozen split, or raise when the bytes do not match the digest."""
     try:
         raw = Path(split_path).read_bytes()
@@ -163,8 +171,8 @@ def load_split(split_path: Path = SPLIT_PATH,
     actual = hashlib.sha256(raw).hexdigest()
     if not hmac.compare_digest(actual, expected):
         raise SplitHashError(
-            f"{split_path}: sha256 {actual} does not match {expected} "
-            f"in {sha_path}")
+            f"{split_path}: sha256 {actual} does not match {expected} in {sha_path}"
+        )
 
     split = json.loads(raw)
     _validate(split)
@@ -174,12 +182,18 @@ def load_split(split_path: Path = SPLIT_PATH,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true",
-                      help="regenerate split.json and both hash files")
-    mode.add_argument("--check", action="store_true",
-                      help="verify the committed split (default)")
-    parser.add_argument("--docs", type=Path, default=None,
-                        help="also write the umbrella copy, e.g. docs/split.sha256")
+    mode.add_argument(
+        "--write", action="store_true", help="regenerate split.json and both hash files"
+    )
+    mode.add_argument(
+        "--check", action="store_true", help="verify the committed split (default)"
+    )
+    parser.add_argument(
+        "--docs",
+        type=Path,
+        default=None,
+        help="also write the umbrella copy, e.g. docs/split.sha256",
+    )
     args = parser.parse_args(argv)
 
     if args.write:

@@ -65,8 +65,8 @@ class RRSIConfig:
     w: int = 3
     m_draft: int = 1
     # ---- selection side (Algorithm 2) ------------------------------------
-    delta: float | None = None      # None -> runs/<domain>/calibration.json
-    delta_z: float = 2.0            # calibration: delta = z * sd(null Delta S)
+    delta: float | None = None  # None -> runs/<domain>/calibration.json
+    delta_z: float = 2.0  # calibration: delta = z * sd(null Delta S)
     beta0: float = 0.10
     beta1: float = 40.0
     w_s: float = 100.0
@@ -74,11 +74,11 @@ class RRSIConfig:
     w_n: float = 0.5
     n_prune: int = 4
     # ---- engineering knobs (not part of the method) ----------------------
-    repair_rounds: int = 5          # critic -> proposer repair attempts
+    repair_rounds: int = 5  # critic -> proposer repair attempts
     invalid_missing_frac: float = 0.15
     n_fail_traces: int = 22
     n_success_traces: int = 6
-    eval_parallel: int = 1          # candidates evaluated concurrently
+    eval_parallel: int = 1  # candidates evaluated concurrently
     proposer_model: str = "claude-opus-4-8"
     analyst_model: str = "claude-opus-4-8"
     critic_model: str = "claude-opus-4-8"

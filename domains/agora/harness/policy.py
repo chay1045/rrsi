@@ -13,52 +13,60 @@ variables into the sandbox.
 
 import os
 
-K = 5                    # search_docs default hits per call. Ten hits double
-                         # the tool result, so the default stays at 5; a caller
-                         # that needs breadth asks for up to MAX_K.
-MAX_K = 10               # search_docs hard cap, equal to Gate 2's top-10 and
-                         # the reranker output. The tool spec advertises it.
-MAX_TURNS = 150          # model calls per episode. The cloud 100-turn smoke took
-                         # 308 s, so 150 (~8 min) fits the 7200 s task timeout.
-                         # The local 100-turn H0 is recorded at 42cfea4; the
-                         # longer timeout leaves room for an episode that reaches
-                         # the 85% compaction trigger.
-FINAL_TURNS = 11         # last calls of the episode: ten may use any tool
-                         # (search, read, grep, python); the last call requires
-                         # the answer tool through tool_choice. The tool list
-                         # never changes, so the final phase does not invalidate
-                         # the prompt cache.
-FINAL_NUDGE = ("You have reached the final turns of this episode. You have "
-               "{turns_left} model calls left, including this one. You may use "
-               "search, read, grep or python for all but the last call. The last "
-               "call accepts only the answer tool. Submit the value only. If you "
-               "are not certain, submit your best supported value; do not guess "
-               "one.")
-FINAL_ANSWER_NUDGE = ("This is the last final turn. Only the answer tool is "
-                      "accepted. Call it now with the final value only. If you are "
-                      "not certain, submit your best supported value; do not "
-                      "guess one.")
+K = 5  # search_docs default hits per call. Ten hits double
+# the tool result, so the default stays at 5; a caller
+# that needs breadth asks for up to MAX_K.
+MAX_K = 10  # search_docs hard cap, equal to Gate 2's top-10 and
+# the reranker output. The tool spec advertises it.
+MAX_TURNS = 150  # model calls per episode. The cloud 100-turn smoke took
+# 308 s, so 150 (~8 min) fits the 7200 s task timeout.
+# The local 100-turn H0 is recorded at 42cfea4; the
+# longer timeout leaves room for an episode that reaches
+# the 85% compaction trigger.
+FINAL_TURNS = 11  # last calls of the episode: ten may use any tool
+# (search, read, grep, python); the last call requires
+# the answer tool through tool_choice. The tool list
+# never changes, so the final phase does not invalidate
+# the prompt cache.
+FINAL_NUDGE = (
+    "You have reached the final turns of this episode. You have "
+    "{turns_left} model calls left, including this one. You may use "
+    "search, read, grep or python for all but the last call. The last "
+    "call accepts only the answer tool. Submit the value only. If you "
+    "are not certain, submit your best supported value; do not guess "
+    "one."
+)
+FINAL_ANSWER_NUDGE = (
+    "This is the last final turn. Only the answer tool is "
+    "accepted. Call it now with the final value only. If you are "
+    "not certain, submit your best supported value; do not "
+    "guess one."
+)
 # Agora's official setting is 1.0; the local and cloud runs use 0.6. cli.py
 # passes this and MAX_TOKENS to the endpoint when it wraps the client.
 TEMPERATURE = float(os.environ.get("AGORA_TEMPERATURE", "0.6"))
-MAX_TOKENS = 8192        # 1024 cut the reasoning short; 4096 was never
-                         # saturated, 8192 gives a hard reasoning turn more room.
-EMPTY_TURN_RETRIES = 2   # bounded re-prompts when an assistant turn has no content
-                         # and no tool call, instead of ending the episode
-EMPTY_TURN_NUDGE = ("Your last reply was empty. Call one tool now. "
-                    "If you have the final value, call answer.")
-REPEAT_WINDOW = 20       # recent calls kept for no-progress detection
-REPEAT_NUDGE = ("Your last tool call returned the same result as before and "
-                "added no new evidence. Do not repeat it; read notes.md and reuse "
-                "what you already have, change the query or path, compute with "
-                "python, or call answer if the value is ready.")
+MAX_TOKENS = 8192  # 1024 cut the reasoning short; 4096 was never
+# saturated, 8192 gives a hard reasoning turn more room.
+EMPTY_TURN_RETRIES = 2  # bounded re-prompts when an assistant turn has no content
+# and no tool call, instead of ending the episode
+EMPTY_TURN_NUDGE = (
+    "Your last reply was empty. Call one tool now. "
+    "If you have the final value, call answer."
+)
+REPEAT_WINDOW = 20  # recent calls kept for no-progress detection
+REPEAT_NUDGE = (
+    "Your last tool call returned the same result as before and "
+    "added no new evidence. Do not repeat it; read notes.md and reuse "
+    "what you already have, change the query or path, compute with "
+    "python, or call answer if the value is ready."
+)
 
-SNIPPET_CHARS = 1200     # ~300 tokens per search hit
-READ_CHARS = 12000       # one read_file slice (two 6k slices)
-GREP_HITS = 40           # total grep lines
+SNIPPET_CHARS = 1200  # ~300 tokens per search hit
+READ_CHARS = 12000  # one read_file slice (two 6k slices)
+GREP_HITS = 40  # total grep lines
 GREP_PER_FILE = 3
-PY_CHARS = 4000          # python stdout+stderr kept
-PY_TIMEOUT = 60          # seconds
+PY_CHARS = 4000  # python stdout+stderr kept
+PY_TIMEOUT = 60  # seconds
 
 # Token budget for the prompt. The trigger keeps 15% of the window free for
 # the completion and for estimation error. At the trigger, the older history is
@@ -68,7 +76,7 @@ PY_TIMEOUT = 60          # seconds
 CONTEXT_WINDOW = int(os.environ.get("AGORA_CONTEXT_WINDOW", "262144"))
 CONTEXT_FRACTION = 0.85
 CONTEXT_TOKENS = int(CONTEXT_WINDOW * CONTEXT_FRACTION)
-KEEP_RECENT_TOKENS = 20000   # pi's default; 4-8 turns of this workload
+KEEP_RECENT_TOKENS = 20000  # pi's default; 4-8 turns of this workload
 
 # The summary is one call over the dropped history. Thinking stays on: pi
 # forwards the session's thinking level to its summarization call. The cap
@@ -76,7 +84,7 @@ KEEP_RECENT_TOKENS = 20000   # pi's default; 4-8 turns of this workload
 # as a failed summary, because a truncated checkpoint is worse than none.
 # Lower it for a cloud model whose output limit is 8k.
 SUMMARY_MAX_TOKENS = int(os.environ.get("AGORA_SUMMARY_MAX_TOKENS", "16384"))
-NOTES_CHARS = 12000          # notes.md inserted verbatim into the summary input
+NOTES_CHARS = 12000  # notes.md inserted verbatim into the summary input
 
 # Fallback when the endpoint has not reported prompt_tokens yet. The smoke
 # traces measure 2.3-2.6 chars/token; 4 was the old, unsafe estimate.

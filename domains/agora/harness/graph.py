@@ -55,8 +55,7 @@ class State(TypedDict, total=False):
 
 
 def _tool_message(call: dict, content: str) -> dict:
-    return {"role": "tool", "tool_call_id": call.get("id") or "",
-            "content": content}
+    return {"role": "tool", "tool_call_id": call.get("id") or "", "content": content}
 
 
 def _call_key(name: str, arguments: str | None) -> str:
@@ -72,8 +71,9 @@ def _call_key(name: str, arguments: str | None) -> str:
         args = str(arguments or "")
     if isinstance(args, dict):
         args = {str(key).strip(): value for key, value in args.items()}
-    return json.dumps([name, args], sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False)
+    return json.dumps(
+        [name, args], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
 
 
 def _result_hash(output: str) -> str:
@@ -96,14 +96,17 @@ def _no_progress_nudge(state: State) -> str | None:
     previous = None
     for index in range(len(recent) - 2, -1, -1):
         record = recent[index]
-        if (record.get("key") == latest.get("key")
-                and record.get("result") == latest.get("result")):
+        if record.get("key") == latest.get("key") and record.get(
+            "result"
+        ) == latest.get("result"):
             previous = index
             break
     if previous is None:
         return None
-    if any(record.get("result") != latest.get("result")
-           for record in recent[previous + 1:-1]):
+    if any(
+        record.get("result") != latest.get("result")
+        for record in recent[previous + 1 : -1]
+    ):
         return None
     if state.get("repeat_nudged") == latest.get("key"):
         return None
@@ -112,8 +115,9 @@ def _no_progress_nudge(state: State) -> str | None:
 
 def _empty_reply(message: dict) -> bool:
     """A reply with no content and no tool call cannot advance the episode."""
-    return (not message.get("tool_calls")
-            and not str(message.get("content") or "").strip())
+    return (
+        not message.get("tool_calls") and not str(message.get("content") or "").strip()
+    )
 
 
 def sum_usage(target: dict, usage: dict | None) -> dict:
@@ -132,8 +136,9 @@ def _add_usage(usage: dict, reply: dict) -> dict:
     return sum_usage(dict(usage or {}), reply.pop("usage", None))
 
 
-def _exact_tokens(count, messages: list[dict],
-                  specs: list[dict] | None = None) -> int | None:
+def _exact_tokens(
+    count, messages: list[dict], specs: list[dict] | None = None
+) -> int | None:
     """The injected exact counter, or None when it is absent or fails."""
     if count is None:
         return None
@@ -156,12 +161,19 @@ def _anchor(messages: list[dict], specs: list[dict], usage: dict | None) -> dict
 
 def _final_phase(state: State) -> bool:
     """The bounded last turns: the client may only submit an answer."""
-    return (policy.FINAL_TURNS > 0
-            and state["turns"] >= policy.MAX_TURNS - policy.FINAL_TURNS)
+    return (
+        policy.FINAL_TURNS > 0
+        and state["turns"] >= policy.MAX_TURNS - policy.FINAL_TURNS
+    )
 
 
-def build(client=None, ctx: tools.Context | None = None, summarize=None,
-          notes=None, count=None):
+def build(
+    client=None,
+    ctx: tools.Context | None = None,
+    summarize=None,
+    notes=None,
+    count=None,
+):
     """Compile the graph. ``client`` is only needed when it is invoked.
 
     ``summarize(request) -> {"content": str, "usage": dict, "truncated": bool}``
@@ -175,37 +187,44 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
     keeps LangGraph's default and would stop after ~12 turns.
     """
 
-    def _maybe_compact(state: State, messages: list[dict],
-                       specs: list[dict]) -> tuple[list[dict], dict, int | None]:
+    def _maybe_compact(
+        state: State, messages: list[dict], specs: list[dict]
+    ) -> tuple[list[dict], dict, int | None]:
         """Replace the older part with a summary when the prompt is over budget."""
         anchor = state.get("anchor")
         counted = _exact_tokens(count, messages, specs)
-        before = (counted if counted is not None
-                  else context.estimate(messages, specs, anchor))
+        before = (
+            counted
+            if counted is not None
+            else context.estimate(messages, specs, anchor)
+        )
         if before <= policy.CONTEXT_TOKENS:
             return messages, {}, counted
-        cut = context.cut_point(messages, policy.KEEP_RECENT_TOKENS,
-                                context.chars_per_token(anchor))
+        cut = context.cut_point(
+            messages, policy.KEEP_RECENT_TOKENS, context.chars_per_token(anchor)
+        )
         if cut is None:
             return messages, {}, counted
         head, older, tail = context.split(messages, cut)
         if not older:
             return messages, {}, counted
-        event = {"turn": state["turns"] + 1, "before_tokens": before,
-                 "before_exact": counted is not None,
-                 "dropped_messages": len(older)}
+        event = {
+            "turn": state["turns"] + 1,
+            "before_tokens": before,
+            "before_exact": counted is not None,
+            "dropped_messages": len(older),
+        }
         update: dict = {}
         text, summary_usage, error = "", {}, None
         if summarize is None:
             error = "summary unavailable"
         else:
             try:
-                task = (state.get("task")
-                        or str((messages[1] if len(messages) > 1 else {})
-                               .get("content") or ""))
+                task = state.get("task") or str(
+                    (messages[1] if len(messages) > 1 else {}).get("content") or ""
+                )
                 previous = context.previous_summary(older)
-                body = [message for message in older
-                        if not context.is_summary(message)]
+                body = [message for message in older if not context.is_summary(message)]
                 notes_text = notes() if notes is not None else None
                 # The summary request must itself fit: its exact prompt plus
                 # the output cap and the 4k-token template reserve. A turn that
@@ -213,25 +232,27 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
                 # trigger, so drop the oldest blocks from the summary input if
                 # needed. The dropped turns are recorded; the previous summary
                 # still covers them when one exists.
-                token_limit = (policy.CONTEXT_WINDOW
-                               - policy.SUMMARY_MAX_TOKENS - 4096)
+                token_limit = policy.CONTEXT_WINDOW - policy.SUMMARY_MAX_TOKENS - 4096
                 # The chars path has a different mix from the agent prompt, so
                 # keep a 10% margin. Overrunning this would reject the one call
                 # that is supposed to save the episode.
-                char_limit = int(token_limit
-                                 * context.chars_per_token(anchor) * 0.9)
+                char_limit = int(token_limit * context.chars_per_token(anchor) * 0.9)
                 dropped = 0
                 summary_tokens = None
                 summary_exact = False
                 while True:
                     request = context.summary_request(
-                        task, context.render_transcript(body), previous,
-                        notes_text)
+                        task, context.render_transcript(body), previous, notes_text
+                    )
                     summary_tokens = _exact_tokens(
-                        count, context.summary_messages(request))
+                        count, context.summary_messages(request)
+                    )
                     summary_exact = summary_tokens is not None
-                    over = (summary_tokens > token_limit if summary_exact
-                            else len(request) > char_limit)
+                    over = (
+                        summary_tokens > token_limit
+                        if summary_exact
+                        else len(request) > char_limit
+                    )
                     if not over or not body:
                         break
                     trimmed = context.drop_oldest_block(body)
@@ -264,14 +285,16 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
             event["summary"] = text
             event["fallback"] = False
         after = _exact_tokens(count, messages, specs)
-        event["after_tokens"] = (after if after is not None
-                                 else context.estimate(messages, specs, None))
+        event["after_tokens"] = (
+            after if after is not None else context.estimate(messages, specs, None)
+        )
         event["after_exact"] = after is not None
         update["anchor"] = None
         update["compactions"] = list(state.get("compactions") or []) + [event]
         if summary_usage:
             update["summary_usage"] = sum_usage(
-                dict(state.get("summary_usage") or {}), summary_usage)
+                dict(state.get("summary_usage") or {}), summary_usage
+            )
         return messages, update, after
 
     def agent(state: State) -> dict:
@@ -295,7 +318,8 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
                 force = "required"
                 if not state.get("final_nudged"):
                     nudge = policy.FINAL_NUDGE.format(
-                        turns_left=policy.MAX_TURNS - state["turns"])
+                        turns_left=policy.MAX_TURNS - state["turns"]
+                    )
                     update["final_nudged"] = True
         else:
             repeat = _no_progress_nudge(state)
@@ -323,14 +347,19 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
             update["anchor"] = anchor
         if isinstance(usage, dict):
             actual = usage.get("prompt_tokens")
-            if (predicted is not None and isinstance(actual, (int, float))
-                    and actual > 0):
-                update["token_drift"] = list(
-                    state.get("token_drift") or []) + [{
+            if (
+                predicted is not None
+                and isinstance(actual, (int, float))
+                and actual > 0
+            ):
+                update["token_drift"] = list(state.get("token_drift") or []) + [
+                    {
                         "turn": update["turns"],
                         "predicted": predicted,
                         "actual": int(actual),
-                        "ratio": round(abs(predicted - actual) / actual, 5)}]
+                        "ratio": round(abs(predicted - actual) / actual, 5),
+                    }
+                ]
         if usage:
             update["usage"] = _add_usage(state.get("usage"), reply)
         return update
@@ -359,11 +388,14 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
                     output = tools.dispatch(name, args, ctx)
             except Exception as exc:  # a tool bug is evidence, not a crash
                 output = f"error: {type(exc).__name__}: {exc}"
-            recent.append({"key": _call_key(name, arguments),
-                           "result": _result_hash(str(output))})
+            recent.append(
+                {"key": _call_key(name, arguments), "result": _result_hash(str(output))}
+            )
             results.append(_tool_message(call, str(output)))
-        update: dict = {"messages": state["messages"] + results,
-                        "recent_calls": recent[-policy.REPEAT_WINDOW:]}
+        update: dict = {
+            "messages": state["messages"] + results,
+            "recent_calls": recent[-policy.REPEAT_WINDOW :],
+        }
         if answer is not None:
             update["answer"] = answer
         return update
@@ -371,9 +403,11 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
     def nudge(state: State) -> dict:
         # A reasoning model can spend its whole completion budget and return no
         # content and no call. One bounded re-prompt keeps the episode alive.
-        return {"messages": state["messages"] + [
-                    {"role": "user", "content": policy.EMPTY_TURN_NUDGE}],
-                "empty_retries": state.get("empty_retries", 0) + 1}
+        return {
+            "messages": state["messages"]
+            + [{"role": "user", "content": policy.EMPTY_TURN_NUDGE}],
+            "empty_retries": state.get("empty_retries", 0) + 1,
+        }
 
     def after_agent(state: State) -> str:
         last = state["messages"][-1]
@@ -381,8 +415,11 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
         # result: a trace that ends on an unanswered call says nothing.
         if last.get("tool_calls"):
             return "tools"
-        if (not _empty_reply(last) or state["turns"] >= policy.MAX_TURNS
-                or state.get("empty_retries", 0) >= policy.EMPTY_TURN_RETRIES):
+        if (
+            not _empty_reply(last)
+            or state["turns"] >= policy.MAX_TURNS
+            or state.get("empty_retries", 0) >= policy.EMPTY_TURN_RETRIES
+        ):
             return END
         return "nudge"
 
@@ -404,8 +441,9 @@ def build(client=None, ctx: tools.Context | None = None, summarize=None,
     return graph.compile()
 
 
-def run(task: str, client, ctx: tools.Context, summarize=None, notes=None,
-        count=None) -> dict:
+def run(
+    task: str, client, ctx: tools.Context, summarize=None, notes=None, count=None
+) -> dict:
     """One episode. ``answered`` is true only after the ``answer`` tool call.
 
     Assistant text is evidence, not a submission. The old fallback wrote the
@@ -413,11 +451,22 @@ def run(task: str, client, ctx: tools.Context, summarize=None, notes=None,
     looked like a completed trial.
     """
     state = build(client, ctx, summarize, notes, count).invoke(
-        {"messages": [{"role": "system", "content": prompts.SYSTEM},
-                      {"role": "user", "content": task}],
-         "task": task, "turns": 0, "empty_retries": 0, "recent_calls": [],
-         "repeat_nudged": None, "anchor": None, "compactions": [],
-         "summary_usage": {}, "token_drift": []},
-        {"recursion_limit": 2 * policy.MAX_TURNS + 5})
+        {
+            "messages": [
+                {"role": "system", "content": prompts.SYSTEM},
+                {"role": "user", "content": task},
+            ],
+            "task": task,
+            "turns": 0,
+            "empty_retries": 0,
+            "recent_calls": [],
+            "repeat_nudged": None,
+            "anchor": None,
+            "compactions": [],
+            "summary_usage": {},
+            "token_drift": [],
+        },
+        {"recursion_limit": 2 * policy.MAX_TURNS + 5},
+    )
     state["answered"] = state.get("answer") is not None
     return state

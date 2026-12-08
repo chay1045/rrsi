@@ -49,12 +49,12 @@ from .evaluate import EvalResult, relative_cost_change
 @dataclass
 class Candidate:
     variant: str
-    edits: list[dict]                     # each tagged (component, hypothesis, ...)
+    edits: list[dict]  # each tagged (component, hypothesis, ...)
     ev: EvalResult | None = None
     diff_path: str | None = None
     branch: str | None = None
     commit: str | None = None
-    gate_failure: str | None = None       # critic_reject / smoke_fail / eval_invalid
+    gate_failure: str | None = None  # critic_reject / smoke_fail / eval_invalid
     detail: str = ""
 
     @property
@@ -78,36 +78,59 @@ class Decision:
         return self.__dict__
 
 
-def cost_rule(delta_S: float, delta_C: float, nov: int, delta: float,
-              cfg) -> tuple[bool, str]:
+def cost_rule(
+    delta_S: float, delta_C: float, nov: int, delta: float, cfg
+) -> tuple[bool, str]:
     """c of Algorithm 2, line 5."""
     if delta_S > delta:
         budget = cfg.beta0 + cfg.beta1 * delta_S
         ok = delta_C <= budget
-        return ok, (f"gain {delta_S:+.4f} > delta {delta:.4f}; cost change "
-                    f"{delta_C:+.3f} {'<=' if ok else '>'} budget {budget:.3f} "
-                    f"(beta0 {cfg.beta0} + beta1 {cfg.beta1} * dS)")
+        return ok, (
+            f"gain {delta_S:+.4f} > delta {delta:.4f}; cost change "
+            f"{delta_C:+.3f} {'<=' if ok else '>'} budget {budget:.3f} "
+            f"(beta0 {cfg.beta0} + beta1 {cfg.beta1} * dS)"
+        )
     shaped = cfg.w_s * delta_S - cfg.w_c * delta_C + cfg.w_n * nov
     ok = shaped > 0
-    return ok, (f"gain {delta_S:+.4f} within delta {delta:.4f}; shaped "
-                f"{cfg.w_s}*dS - {cfg.w_c}*dC + {cfg.w_n}*nu = {shaped:+.4f} "
-                f"{'>' if ok else '<='} 0 (nu={nov})")
+    return ok, (
+        f"gain {delta_S:+.4f} within delta {delta:.4f}; shaped "
+        f"{cfg.w_s}*dS - {cfg.w_c}*dC + {cfg.w_n}*nu = {shaped:+.4f} "
+        f"{'>' if ok else '<='} 0 (nu={nov})"
+    )
 
 
-def judge(cand: Candidate, incumbent: EvalResult, S_star: float, delta: float,
-          cfg, incumbent_counts: dict, guards: list[str] | None = None) -> Decision:
+def judge(
+    cand: Candidate,
+    incumbent: EvalResult,
+    S_star: float,
+    delta: float,
+    cfg,
+    incumbent_counts: dict,
+    guards: list[str] | None = None,
+) -> Decision:
     ev = cand.ev
     if ev is None:
         return Decision(cand.variant, False, cand.gate_failure or "not evaluated")
     dS = ev.S - incumbent.S
     dC = relative_cost_change(ev.C, incumbent.C)
     nov = novelty(cand.components, incumbent_counts)
-    d = Decision(cand.variant, False, "", S=ev.S, C=ev.C, delta_S=dS, delta_C=dC,
-                 novelty=nov, guards=list(guards or []))
+    d = Decision(
+        cand.variant,
+        False,
+        "",
+        S=ev.S,
+        C=ev.C,
+        delta_S=dS,
+        delta_C=dC,
+        novelty=nov,
+        guards=list(guards or []),
+    )
     floor = S_star - delta
     if ev.S < floor:
-        d.reason = (f"below noise-adjusted floor: S' {ev.S:.4f} < S* {S_star:.4f} "
-                    f"- delta {delta:.4f}")
+        d.reason = (
+            f"below noise-adjusted floor: S' {ev.S:.4f} < S* {S_star:.4f} "
+            f"- delta {delta:.4f}"
+        )
         return d
     ok, why = cost_rule(dS, dC, nov, delta, cfg)
     if not ok:
@@ -121,15 +144,20 @@ def judge(cand: Candidate, incumbent: EvalResult, S_star: float, delta: float,
     return d
 
 
-def select_round(cands: list[Candidate], incumbent: EvalResult, S_star: float,
-                 delta: float, cfg, incumbent_counts: dict,
-                 guard_fn=None) -> tuple[Candidate | None, list[Decision]]:
+def select_round(
+    cands: list[Candidate],
+    incumbent: EvalResult,
+    S_star: float,
+    delta: float,
+    cfg,
+    incumbent_counts: dict,
+    guard_fn=None,
+) -> tuple[Candidate | None, list[Decision]]:
     """Judge every candidate, return (winner or None, decisions)."""
     decisions = []
     for c in cands:
         g = guard_fn(incumbent, c.ev) if (guard_fn and c.ev is not None) else []
-        decisions.append(judge(c, incumbent, S_star, delta, cfg,
-                               incumbent_counts, g))
+        decisions.append(judge(c, incumbent, S_star, delta, cfg, incumbent_counts, g))
     adm = [(c, d) for c, d in zip(cands, decisions) if d.admissible]
     if not adm:
         return None, decisions

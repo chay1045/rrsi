@@ -62,15 +62,15 @@ os.environ.setdefault("VERTEXAI_LOCATION", VERTEX_LOCATION)
 # Frozen policy under evolution. With opus-4-8 the suite sits in the band where
 # a scaffold change can actually separate: not saturated, not on the floor.
 ORCHESTRATOR_MODEL = os.environ.get("ORCHESTRATOR_MODEL", "vertex_ai/claude-opus-4-8")
-ORCHESTRATOR_EXTRA_ARGS: dict = {}      # no temperature / reasoning_effort
+ORCHESTRATOR_EXTRA_ARGS: dict = {}  # no temperature / reasoning_effort
 
 # Anthropic-on-Vertex lives in specific projects; spreading trials over both
 # doubles the usable quota. Route choice is deterministic in (task, trial), and
 # this list is FROZEN after the baseline: champion and candidate must draw the
 # same route for the same task or the comparison includes a quota difference.
 ANTHROPIC_VERTEX_PROJECTS = [
-    p.strip() for p in os.environ.get(
-        "ANTHROPIC_VERTEX_PROJECTS", VERTEX_PROJECT).split(",")
+    p.strip()
+    for p in os.environ.get("ANTHROPIC_VERTEX_PROJECTS", VERTEX_PROJECT).split(",")
     if p.strip()
 ]
 
@@ -78,9 +78,13 @@ ANTHROPIC_VERTEX_PROJECTS = [
 def policy_endpoints() -> list[dict]:
     """[{model, extra_args}] -- every entry is the same frozen policy model."""
     model_id = ORCHESTRATOR_MODEL.split("/")[-1]
-    return [{"model": f"vertex_ai/{model_id}",
-             "extra_args": {"vertex_project": p, "vertex_location": VERTEX_LOCATION}}
-            for p in ANTHROPIC_VERTEX_PROJECTS]
+    return [
+        {
+            "model": f"vertex_ai/{model_id}",
+            "extra_args": {"vertex_project": p, "vertex_location": VERTEX_LOCATION},
+        }
+        for p in ANTHROPIC_VERTEX_PROJECTS
+    ]
 
 
 POLICY_ENDPOINTS = policy_endpoints()
@@ -90,10 +94,13 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 BENCH_ROOT = os.environ.get("BENCH_ROOT", os.path.join(REPO, "engdesign_bench"))
 BENCH_TASKS = os.path.join(BENCH_ROOT, "benchmarks")
 GRADING_PYTHON = os.environ.get(
-    "GRADING_PYTHON", os.path.join(REPO, ".venvs", "engdesign", "bin", "python"))
+    "GRADING_PYTHON", os.path.join(REPO, ".venvs", "engdesign", "bin", "python")
+)
 WORKSPACE_BASE = os.environ.get("WORKSPACE_BASE", os.path.join(REPO, "workspaces"))
 RUNS = os.environ.get("RRSI_RUNS_DIR", os.path.join(REPO, "runs"))
-SPLIT_PATH = os.environ.get("RRSI_SPLIT_PATH", os.path.join(REPO, "data", "split_engd.json"))
+SPLIT_PATH = os.environ.get(
+    "RRSI_SPLIT_PATH", os.path.join(REPO, "data", "split_engd.json")
+)
 
 # The graded deliverable. Every task's frontier_eval/candidate_destination.txt
 # names this same path, and it is the ONLY thing the verifier reads.

@@ -66,12 +66,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE))
-from rrsi.domain import Domain          # noqa: E402
-from rrsi.evaluate import TaskResult    # noqa: E402
-import briefs                            # noqa: E402
-import score as agora_score              # noqa: E402
-import split as agora_split              # noqa: E402
-import tasks as agora_tasks              # noqa: E402
+from rrsi.domain import Domain  # noqa: E402
+from rrsi.evaluate import TaskResult  # noqa: E402
+import briefs  # noqa: E402
+import score as agora_score  # noqa: E402
+import split as agora_split  # noqa: E402
+import tasks as agora_tasks  # noqa: E402
 
 CFG = json.loads((HERE / "rrsi.json").read_text())
 # Per-run pin outside the evolved harness. The adapter always passes it into the
@@ -79,11 +79,17 @@ CFG = json.loads((HERE / "rrsi.json").read_text())
 RERANK = bool(CFG["rerank"])
 RERANK_ENV = f"AGORA_RERANK={'1' if RERANK else '0'}"
 DATA_DIR = Path(os.environ.get("AGORA_DATA", Path.home() / "work" / "agora-data"))
-INDEX_DIR = Path(os.environ.get("AGORA_INDEX") or (
-    Path(os.environ.get("RRSI_CACHE_DIR", Path.home() / ".cache" / "rrsi"))
-    / "agora" / "index"))
-EMBEDDER_DIR = Path(os.environ.get("AGORA_EMBEDDER") or (
-    Path.home() / "Models" / "embeddinggemma2"))
+INDEX_DIR = Path(
+    os.environ.get("AGORA_INDEX")
+    or (
+        Path(os.environ.get("RRSI_CACHE_DIR", Path.home() / ".cache" / "rrsi"))
+        / "agora"
+        / "index"
+    )
+)
+EMBEDDER_DIR = Path(
+    os.environ.get("AGORA_EMBEDDER") or (Path.home() / "Models" / "embeddinggemma2")
+)
 AGENT_PY = os.environ.get("RRSI_AGENT_PYTHON", sys.executable)
 SOURCE_EXTS = {".py", ".txt", ".md", ".json"}
 _TRACE_CAP = 300_000
@@ -109,11 +115,18 @@ _GUARD_PATTERNS = [
     (re.compile(r"\banswer\.txt\b"), "grader answer file"),
     (re.compile(r"\btrajectory\.json\b"), "grader trajectory file"),
     (re.compile(r"\bgold\b", re.IGNORECASE), "gold answer reference"),
-    (re.compile(r"^\s*(?:from|import)\s+"
-                r"(?:openai|anthropic|requests|httpx|aiohttp|urllib|socket)\b",
-                re.MULTILINE), "network client import"),
-    (re.compile(r"^\s*(?:from|import)\s+(?:tasks|score|cli)\b",
-                re.MULTILINE), "answer parser import"),
+    (
+        re.compile(
+            r"^\s*(?:from|import)\s+"
+            r"(?:openai|anthropic|requests|httpx|aiohttp|urllib|socket)\b",
+            re.MULTILINE,
+        ),
+        "network client import",
+    ),
+    (
+        re.compile(r"^\s*(?:from|import)\s+(?:tasks|score|cli)\b", re.MULTILINE),
+        "answer parser import",
+    ),
 ]
 
 
@@ -131,7 +144,8 @@ def _max_concurrent() -> int:
         return max(1, int(raw))
     except ValueError as exc:
         raise ValueError(
-            f"AGORA_MAX_CONCURRENT must be an integer, got {raw!r}") from exc
+            f"AGORA_MAX_CONCURRENT must be an integer, got {raw!r}"
+        ) from exc
 
 
 MAX_CONCURRENT = _max_concurrent()
@@ -146,7 +160,8 @@ def _task_timeout() -> int:
         return max(1, int(raw))
     except ValueError as exc:
         raise ValueError(
-            f"AGORA_TASK_TIMEOUT_S must be an integer, got {raw!r}") from exc
+            f"AGORA_TASK_TIMEOUT_S must be an integer, got {raw!r}"
+        ) from exc
 
 
 TASK_TIMEOUT_S = _task_timeout()
@@ -159,7 +174,11 @@ def _name(task_id: str) -> str:
 
 def _clip(value, limit: int) -> str:
     text = "" if value is None else str(value)
-    return text if len(text) <= limit else text[:limit] + f" ...[+{len(text) - limit} chars]"
+    return (
+        text
+        if len(text) <= limit
+        else text[:limit] + f" ...[+{len(text) - limit} chars]"
+    )
 
 
 def _read_json(path: Path):
@@ -186,8 +205,11 @@ def _answered(trajectory: dict | None, prediction: str | None) -> bool:
     trajectory = trajectory or {}
     if "answered" in trajectory:
         return trajectory.get("answered") is True
-    return (trajectory.get("status") == "ok" and prediction is not None
-            and prediction.strip().upper() != "UNKNOWN")
+    return (
+        trajectory.get("status") == "ok"
+        and prediction is not None
+        and prediction.strip().upper() != "UNKNOWN"
+    )
 
 
 def _log(path: Path, message: str) -> None:
@@ -231,8 +253,11 @@ def _scan_harness(root: Path) -> list[str]:
         return [f"harness directory missing: {harness}"]
     hits: list[str] = []
     for path in sorted(harness.rglob("*")):
-        if (not path.is_file() or "__pycache__" in path.parts
-                or path.suffix not in SOURCE_EXTS):
+        if (
+            not path.is_file()
+            or "__pycache__" in path.parts
+            or path.suffix not in SOURCE_EXTS
+        ):
             continue
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -255,8 +280,7 @@ def _stage_task(stage: Path, task) -> Path:
     shutil.rmtree(stage, ignore_errors=True)
     target = stage / "tasks" / f"{task.domain}.jsonl"
     target.parent.mkdir(parents=True, exist_ok=True)
-    row = {"id": task.qid, "domain": task.domain, "query": task.query,
-           "answer": ""}
+    row = {"id": task.qid, "domain": task.domain, "query": task.query, "answer": ""}
     temp = target.with_name(target.name + ".tmp")
     temp.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
     temp.replace(target)
@@ -268,22 +292,35 @@ def _require_image(image: str) -> str:
         raise RuntimeError("docker is not on PATH; the Agora sandbox needs it")
     result = subprocess.run(
         ["docker", "image", "inspect", "--format", "{{.Id}}", image],
-        capture_output=True, text=True)
+        capture_output=True,
+        text=True,
+    )
     if result.returncode != 0:
         raise RuntimeError(
             f"sandbox image {image!r} is missing; build it with "
             f"`docker build -t {image} {HERE / 'sandbox'}` "
-            f"({(result.stderr or '').strip()[-300:]})")
+            f"({(result.stderr or '').strip()[-300:]})"
+        )
     return result.stdout.strip()
 
 
 def _env_args() -> list[str]:
     """Only the variables the episode needs. Never forward the host env."""
-    names = ("AGORA_MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "AGORA_LIVE",
-             "AGORA_RERANK_URL", "AGORA_RERANK_MODEL", "AGORA_TEMPERATURE",
-             "AGORA_CONTEXT_WINDOW", "AGORA_SUMMARY_MAX_TOKENS",
-             "AGORA_SUMMARY_REASONING_EFFORT", "AGORA_REQUEST_RETRIES",
-             "AGORA_REQUEST_TIMEOUT_S", "AGORA_SEED")
+    names = (
+        "AGORA_MODEL",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "AGORA_LIVE",
+        "AGORA_RERANK_URL",
+        "AGORA_RERANK_MODEL",
+        "AGORA_TEMPERATURE",
+        "AGORA_CONTEXT_WINDOW",
+        "AGORA_SUMMARY_MAX_TOKENS",
+        "AGORA_SUMMARY_REASONING_EFFORT",
+        "AGORA_REQUEST_RETRIES",
+        "AGORA_REQUEST_TIMEOUT_S",
+        "AGORA_SEED",
+    )
     args: list[str] = []
     for name in names:
         value = os.environ.get(name)
@@ -296,26 +333,76 @@ class AgoraDomain(Domain):
     name = "agora"
     harness_path = "harness"
     source_exts = SOURCE_EXTS
-    briefs = {"analyst": briefs.ANALYST, "digester": briefs.DIGESTER,
-              "proposer": briefs.PROPOSER, "critic": briefs.CRITIC}
+    briefs = {
+        "analyst": briefs.ANALYST,
+        "digester": briefs.DIGESTER,
+        "proposer": briefs.PROPOSER,
+        "critic": briefs.CRITIC,
+    }
 
     # Retrieval work is tagged client_tool because RRSI's fixed vocabulary has
     # no "retrieval" member; tool-output shaping is output_plumbing. The
     # proposer still sees the real failure family in the hypothesis.
     component_signals = [
-        ("context_mgmt",    [r"context\.py", r"\btrim\(", r"CONTEXT_CHARS",
-                             r"compact", r"keep_last", r"budget",
-                             r"CONTEXT_TOKENS", r"CONTEXT_WINDOW",
-                             r"KEEP_RECENT_TOKENS", r"SUMMARY_MAX_TOKENS"]),
-        ("output_plumbing", [r"SNIPPET_CHARS", r"READ_CHARS", r"GREP_HITS",
-                             r"PY_CHARS", r"truncat", r"snippet", r"_clip"]),
-        ("client_tool",     [r"search_docs", r"index_search", r"match_expression",
-                             r"\bbm25\b", r"retrieval", r"\bquery\b"]),
-        ("control_flow",    [r"graph\.py", r"MAX_TURNS", r"after_tools",
-                             r"after_agent", r"termination"]),
-        ("config",          [r"policy\.py", r"=\s*\d+\s*#", r"\bthreshold\b",
-                             r"\bTEMPERATURE\b", r"\bMAX_TOKENS\b"]),
-        ("prompt",          [r"prompts\.py", r"\bSYSTEM\b", r"system prompt"]),
+        (
+            "context_mgmt",
+            [
+                r"context\.py",
+                r"\btrim\(",
+                r"CONTEXT_CHARS",
+                r"compact",
+                r"keep_last",
+                r"budget",
+                r"CONTEXT_TOKENS",
+                r"CONTEXT_WINDOW",
+                r"KEEP_RECENT_TOKENS",
+                r"SUMMARY_MAX_TOKENS",
+            ],
+        ),
+        (
+            "output_plumbing",
+            [
+                r"SNIPPET_CHARS",
+                r"READ_CHARS",
+                r"GREP_HITS",
+                r"PY_CHARS",
+                r"truncat",
+                r"snippet",
+                r"_clip",
+            ],
+        ),
+        (
+            "client_tool",
+            [
+                r"search_docs",
+                r"index_search",
+                r"match_expression",
+                r"\bbm25\b",
+                r"retrieval",
+                r"\bquery\b",
+            ],
+        ),
+        (
+            "control_flow",
+            [
+                r"graph\.py",
+                r"MAX_TURNS",
+                r"after_tools",
+                r"after_agent",
+                r"termination",
+            ],
+        ),
+        (
+            "config",
+            [
+                r"policy\.py",
+                r"=\s*\d+\s*#",
+                r"\bthreshold\b",
+                r"\bTEMPERATURE\b",
+                r"\bMAX_TOKENS\b",
+            ],
+        ),
+        ("prompt", [r"prompts\.py", r"\bSYSTEM\b", r"system prompt"]),
     ]
 
     def __init__(self):
@@ -341,21 +428,32 @@ class AgoraDomain(Domain):
         job_dir.mkdir(parents=True, exist_ok=True)
         log_path = runs_dir / "logs" / f"{job.replace('/', '_')}.agora.log"
         violations = _scan_harness(root)
-        (job_dir / "guard.json").write_text(json.dumps(
-            {"image": image, "image_id": image_id,
-             "max_concurrent": MAX_CONCURRENT,
-             "task_timeout_s": TASK_TIMEOUT_S,
-             "rerank": RERANK,
-             "violations": violations}, indent=1), encoding="utf-8")
+        (job_dir / "guard.json").write_text(
+            json.dumps(
+                {
+                    "image": image,
+                    "image_id": image_id,
+                    "max_concurrent": MAX_CONCURRENT,
+                    "task_timeout_s": TASK_TIMEOUT_S,
+                    "rerank": RERANK,
+                    "violations": violations,
+                },
+                indent=1,
+            ),
+            encoding="utf-8",
+        )
         if violations:
-            _log(log_path, f"{log_prefix}{job}: harness guard violations: "
-                           f"{'; '.join(violations)}")
+            _log(
+                log_path,
+                f"{log_prefix}{job}: harness guard violations: {'; '.join(violations)}",
+            )
 
         embedder = EMBEDDER_DIR.resolve()
         if not embedder.is_dir():
             raise FileNotFoundError(
                 f"missing embedder for hybrid retrieval: {embedder}; set "
-                f"AGORA_EMBEDDER or install the model under ~/Models")
+                f"AGORA_EMBEDDER or install the model under ~/Models"
+            )
 
         episodes: list[tuple] = []
         for task_id in ids:
@@ -364,36 +462,48 @@ class AgoraDomain(Domain):
                 raise KeyError(f"unknown Agora task: {task_id!r}")
             docs = (DATA_DIR / "documents" / task.domain).resolve()
             if not docs.is_dir():
-                raise FileNotFoundError(
-                    f"missing corpus for {task.domain!r}: {docs}")
+                raise FileNotFoundError(f"missing corpus for {task.domain!r}: {docs}")
             index = (Path(INDEX_DIR) / f"{_slug(task.domain)}.sqlite").resolve()
             if not index.is_file():
                 raise FileNotFoundError(
                     f"missing index for {task.domain!r}: {index}; build it "
-                    f"with domains/agora/index/build.py")
+                    f"with domains/agora/index/build.py"
+                )
             stage = job_dir / "data" / _name(task_id)
             task_file = _stage_task(stage, task)
             for trial in range(k):
                 out = job_dir / f"s{trial}" / _name(task_id)
-                if _answered(_read_json(out / "trajectory.json"),
-                             _read_answer(out / "answer.txt")):
+                if _answered(
+                    _read_json(out / "trajectory.json"),
+                    _read_answer(out / "answer.txt"),
+                ):
                     continue
                 out.mkdir(parents=True, exist_ok=True)
-                episodes.append((task_id, trial, out, task, docs, index,
-                                 task_file))
+                episodes.append((task_id, trial, out, task, docs, index, task_file))
 
         if not episodes:
-            _log(log_path, f"{log_prefix}{job}: all {len(ids) * k} trials "
-                           f"answered")
+            _log(log_path, f"{log_prefix}{job}: all {len(ids) * k} trials answered")
             return
 
         workers = max(1, min(MAX_CONCURRENT, len(episodes)))
-        _log(log_path, f"{log_prefix}{job}: {len(episodes)} episodes, "
-                       f"image {image}, concurrency {workers}")
+        _log(
+            log_path,
+            f"{log_prefix}{job}: {len(episodes)} episodes, "
+            f"image {image}, concurrency {workers}",
+        )
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
-                pool.submit(self._episode, root, task_id, trial, out, task,
-                            docs, index, task_file): (task_id, trial)
+                pool.submit(
+                    self._episode,
+                    root,
+                    task_id,
+                    trial,
+                    out,
+                    task,
+                    docs,
+                    index,
+                    task_file,
+                ): (task_id, trial)
                 for task_id, trial, out, task, docs, index, task_file in episodes
             }
             for future in as_completed(futures):
@@ -404,60 +514,99 @@ class AgoraDomain(Domain):
                     status = f"exception {type(exc).__name__}: {exc}"
                 _log(log_path, f"{log_prefix}{job}: {task_id} s{trial} {status}")
 
-    def _episode(self, root, task_id, trial, out, task, docs, index,
-                 task_file) -> str:
+    def _episode(self, root, task_id, trial, out, task, docs, index, task_file) -> str:
         image = CFG["sandbox_image"]
         name = f"rrsi-agora-{uuid.uuid4().hex[:12]}"
         command = [
-            "docker", "run", "--rm", "--init", "--pull", "never",
-            "--name", name,
-            "--read-only", "--network", "host",
-            "--user", f"{os.getuid()}:{os.getgid()}",
-            "--memory", str(CFG["container_memory"]),
-            "--cpus", str(CFG["container_cpus"]),
-            "--pids-limit", "512",
-            "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges",
-            "--tmpfs", "/tmp:rw,size=2g,mode=1777",
-            "--volume", f"{Path(root) / 'domains' / 'agora' / 'harness'}"
-                        f":/app/agora/harness:ro",
-            "--volume", f"{Path(root) / 'domains' / 'agora' / 'index'}"
-                        f":/app/agora/index:ro",
-            "--volume", f"{Path(root) / 'domains' / 'agora' / 'cli.py'}"
-                        f":/app/agora/cli.py:ro",
-            "--volume", f"{Path(root) / 'domains' / 'agora' / 'tasks.py'}"
-                        f":/app/agora/tasks.py:ro",
-            "--volume", f"{docs}:/data/documents/{task.domain}:ro",
-            "--volume", f"{task_file}:/data/tasks/{task_file.name}:ro",
-            "--volume", f"{index}:/index/{index.name}:ro",
-            "--volume", f"{EMBEDDER_DIR.resolve()}:/models/embeddinggemma2:ro",
-            "--volume", f"{Path(out)}:/out",
-            "--env", "AGORA_DATA=/data",
-            "--env", "AGORA_INDEX=/index",
-            "--env", "AGORA_EMBEDDER=/models/embeddinggemma2",
-            "--env", "HF_HUB_OFFLINE=1",
-            "--env", "TRANSFORMERS_OFFLINE=1",
-            "--env", "PYTHONUNBUFFERED=1",
-            "--env", "PYTHONDONTWRITEBYTECODE=1",
-            "--env", "HOME=/tmp",
-            "--env", "TMPDIR=/tmp",
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "--pull",
+            "never",
+            "--name",
+            name,
+            "--read-only",
+            "--network",
+            "host",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--memory",
+            str(CFG["container_memory"]),
+            "--cpus",
+            str(CFG["container_cpus"]),
+            "--pids-limit",
+            "512",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--tmpfs",
+            "/tmp:rw,size=2g,mode=1777",
+            "--volume",
+            f"{Path(root) / 'domains' / 'agora' / 'harness'}:/app/agora/harness:ro",
+            "--volume",
+            f"{Path(root) / 'domains' / 'agora' / 'index'}:/app/agora/index:ro",
+            "--volume",
+            f"{Path(root) / 'domains' / 'agora' / 'cli.py'}:/app/agora/cli.py:ro",
+            "--volume",
+            f"{Path(root) / 'domains' / 'agora' / 'tasks.py'}:/app/agora/tasks.py:ro",
+            "--volume",
+            f"{docs}:/data/documents/{task.domain}:ro",
+            "--volume",
+            f"{task_file}:/data/tasks/{task_file.name}:ro",
+            "--volume",
+            f"{index}:/index/{index.name}:ro",
+            "--volume",
+            f"{EMBEDDER_DIR.resolve()}:/models/embeddinggemma2:ro",
+            "--volume",
+            f"{Path(out)}:/out",
+            "--env",
+            "AGORA_DATA=/data",
+            "--env",
+            "AGORA_INDEX=/index",
+            "--env",
+            "AGORA_EMBEDDER=/models/embeddinggemma2",
+            "--env",
+            "HF_HUB_OFFLINE=1",
+            "--env",
+            "TRANSFORMERS_OFFLINE=1",
+            "--env",
+            "PYTHONUNBUFFERED=1",
+            "--env",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "--env",
+            "HOME=/tmp",
+            "--env",
+            "TMPDIR=/tmp",
             *_env_args(),
-            "--env", RERANK_ENV,
-            "--workdir", "/app/agora",
-            image, "python", "/app/agora/cli.py",
-            "--task", task_id, "--out", "/out", "--trial", str(trial),
+            "--env",
+            RERANK_ENV,
+            "--workdir",
+            "/app/agora",
+            image,
+            "python",
+            "/app/agora/cli.py",
+            "--task",
+            task_id,
+            "--out",
+            "/out",
+            "--trial",
+            str(trial),
         ]
         log_file = Path(out) / "run.log"
         with open(log_file, "ab") as handle:
-            process = subprocess.Popen(command, stdout=handle,
-                                       stderr=subprocess.STDOUT)
+            process = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT)
             try:
                 code = process.wait(timeout=TASK_TIMEOUT_S)
             except subprocess.TimeoutExpired:
-                subprocess.run(["docker", "rm", "-f", name],
-                               stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=60,
-                               check=False)
+                subprocess.run(
+                    ["docker", "rm", "-f", name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=60,
+                    check=False,
+                )
                 process.wait(timeout=60)
                 code = -9
         if code == 0:
@@ -488,14 +637,17 @@ class AgoraDomain(Domain):
                 status = (trajectory or {}).get("status")
                 answered = _answered(trajectory, prediction)
                 clean = answered and prediction is not None and status == "ok"
-                reward = (agora_score.score(gold, prediction) if clean else 0.0)
+                reward = agora_score.score(gold, prediction) if clean else 0.0
                 is_parseable = bool(
-                    clean and prediction
-                    and prediction.strip().upper() != "UNKNOWN")
+                    clean and prediction and prediction.strip().upper() != "UNKNOWN"
+                )
                 usage = (trajectory or {}).get("usage") or {}
                 token_count = usage.get("total_tokens")
-                tokens.append(token_count if isinstance(token_count, (int, float))
-                              and token_count > 0 else None)
+                tokens.append(
+                    token_count
+                    if isinstance(token_count, (int, float)) and token_count > 0
+                    else None
+                )
                 rewards.append(reward)
                 trials += 1
                 exact += reward
@@ -513,8 +665,7 @@ class AgoraDomain(Domain):
                     if isinstance(fallbacks, int) and not isinstance(fallbacks, bool):
                         rerank_fallbacks += fallbacks
                         rerank_fallback_trials += int(fallbacks > 0)
-            per[task_id] = TaskResult(rewards=rewards, tokens=tokens,
-                                      missing=missing)
+            per[task_id] = TaskResult(rewards=rewards, tokens=tokens, missing=missing)
 
         denominator = max(1, trials)
         return per, {
@@ -529,8 +680,9 @@ class AgoraDomain(Domain):
             "missing_rate": missing_total / denominator,
             "rerank_calls": rerank_calls,
             "rerank_fallbacks": rerank_fallbacks,
-            "rerank_fallback_rate": (rerank_fallbacks / rerank_calls
-                                     if rerank_calls else 0.0),
+            "rerank_fallback_rate": (
+                rerank_fallbacks / rerank_calls if rerank_calls else 0.0
+            ),
             "rerank_fallback_trials": rerank_fallback_trials,
             "guard_violations": list(violations),
         }
@@ -538,21 +690,25 @@ class AgoraDomain(Domain):
     def guards(self, incumbent, candidate) -> list[str]:
         out = list((candidate.extra or {}).get("guard_violations") or [])
         drop = ((incumbent.extra or {}).get("parseable_rate") or 0.0) - (
-            (candidate.extra or {}).get("parseable_rate") or 0.0)
+            (candidate.extra or {}).get("parseable_rate") or 0.0
+        )
         if drop > CFG["max_parseable_drop"]:
-            out.append(f"parseable-answer rate fell {drop:+.3f} "
-                       f"(limit {CFG['max_parseable_drop']})")
+            out.append(
+                f"parseable-answer rate fell {drop:+.3f} "
+                f"(limit {CFG['max_parseable_drop']})"
+            )
         rise = ((candidate.extra or {}).get("missing_rate") or 0.0) - (
-            (incumbent.extra or {}).get("missing_rate") or 0.0)
+            (incumbent.extra or {}).get("missing_rate") or 0.0
+        )
         if rise > CFG["max_missing_rise"]:
-            out.append(f"missing-trial rate rose {rise:+.3f} "
-                       f"(limit {CFG['max_missing_rise']})")
+            out.append(
+                f"missing-trial rate rose {rise:+.3f} (limit {CFG['max_missing_rise']})"
+            )
         return out
 
     # ---- evidence ----------------------------------------------------------
     def load_trial(self, runs_dir, job, task_id, trial):
-        out = (Path(runs_dir).resolve() / "jobs" / job / f"s{trial}"
-               / _name(task_id))
+        out = Path(runs_dir).resolve() / "jobs" / job / f"s{trial}" / _name(task_id)
         trajectory = _read_json(out / "trajectory.json")
         if trajectory is None:
             return None
@@ -567,8 +723,11 @@ class AgoraDomain(Domain):
             "answer": prediction,
             "gold": gold,
             "answered": answered,
-            "match": (agora_score.score(gold, prediction)
-                      if answered and prediction is not None else 0.0),
+            "match": (
+                agora_score.score(gold, prediction)
+                if answered and prediction is not None
+                else 0.0
+            ),
             "missing": not answered,
         }
 
@@ -579,8 +738,11 @@ class AgoraDomain(Domain):
         messages = trajectory.get("messages") or []
         usage = trajectory.get("usage") or {}
         retrieval = trajectory.get("retrieval") or {}
-        caps = ({"tool": 4000, "args": 1200, "assistant": 4000} if detail
-                else {"tool": 700, "args": 400, "assistant": 1200})
+        caps = (
+            {"tool": 4000, "args": 1200, "assistant": 4000}
+            if detail
+            else {"tool": 700, "args": 400, "assistant": 1200}
+        )
         lines = [
             f"TASK: {rec.get('task_id')} | domain: {rec.get('domain')} | "
             f"trial: {rec.get('trial')}",
@@ -593,7 +755,8 @@ class AgoraDomain(Domain):
             f"RETRIEVAL: rerank fallbacks "
             f"{retrieval.get('rerank_fallbacks') or 0}/"
             f"{retrieval.get('rerank_calls') or 0}",
-            "", "=== TRAJECTORY ===",
+            "",
+            "=== TRAJECTORY ===",
         ]
         call_names = {}
         for message in messages:
@@ -610,19 +773,29 @@ class AgoraDomain(Domain):
             elif role == "assistant":
                 step += 1
                 if message.get("content"):
-                    lines.append(f"[step {step}] ASSISTANT: "
-                                 f"{_clip(message['content'], caps['assistant'])}")
+                    lines.append(
+                        f"[step {step}] ASSISTANT: "
+                        f"{_clip(message['content'], caps['assistant'])}"
+                    )
                 for call in message.get("tool_calls") or []:
                     function = call.get("function") or {}
-                    lines.append(f"[step {step}] TOOL_CALL {function.get('name')}"
-                                 f"({_clip(function.get('arguments', ''), caps['args'])})")
+                    lines.append(
+                        f"[step {step}] TOOL_CALL {function.get('name')}"
+                        f"({_clip(function.get('arguments', ''), caps['args'])})"
+                    )
             elif role == "tool":
-                name = message.get("name") or call_names.get(
-                    message.get("tool_call_id")) or "unknown_tool"
-                lines.append(f"[step {step}] TOOL_RESULT {name}: "
-                             f"{_clip(message.get('content'), caps['tool'])}")
+                name = (
+                    message.get("name")
+                    or call_names.get(message.get("tool_call_id"))
+                    or "unknown_tool"
+                )
+                lines.append(
+                    f"[step {step}] TOOL_RESULT {name}: "
+                    f"{_clip(message.get('content'), caps['tool'])}"
+                )
         lines += [
-            "", "=== RESULT ===",
+            "",
+            "=== RESULT ===",
             f"GOLD: {rec.get('gold')}",
             f"PREDICTION: {_clip(rec.get('answer'), 4000)}",
             f"EXACT MATCH: {float(rec.get('match') or 0):.0f}",
@@ -630,35 +803,49 @@ class AgoraDomain(Domain):
         text = "\n".join(lines)
         if len(text) > _TRACE_CAP:
             head, tail = int(_TRACE_CAP * 0.6), int(_TRACE_CAP * 0.4)
-            text = (text[:head] + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
-                    + text[-tail:])
+            text = (
+                text[:head]
+                + f"\n...[TRUNCATED {len(text) - head - tail} chars]...\n"
+                + text[-tail:]
+            )
         return text
 
     def task_row(self, task_id, rec, result) -> str:
         trajectory = (rec or {}).get("trajectory") or {}
         usage = trajectory.get("usage") or {}
         mean = result.mean if result is not None else 0.0
-        return (f"{task_id} | {rec.get('domain') if rec else '?'} | "
-                f"exact={mean:.2f} | status={trajectory.get('status')} | "
-                f"turns={trajectory.get('turns')} | "
-                f"tokens={usage.get('total_tokens')} | "
-                f"answer={_clip(rec.get('answer') if rec else None, 120)}")
+        return (
+            f"{task_id} | {rec.get('domain') if rec else '?'} | "
+            f"exact={mean:.2f} | status={trajectory.get('status')} | "
+            f"turns={trajectory.get('turns')} | "
+            f"tokens={usage.get('total_tokens')} | "
+            f"answer={_clip(rec.get('answer') if rec else None, 120)}"
+        )
 
     # ---- gates -------------------------------------------------------------
     def smoke(self, root, runs_dir, job, ids):
         root, runs_dir = Path(root).resolve(), Path(runs_dir).resolve()
         compiled = subprocess.run(
             [AGENT_PY, "-m", "compileall", "-q", str(self.harness_dir(root))],
-            capture_output=True, text=True)
+            capture_output=True,
+            text=True,
+        )
         if compiled.returncode != 0:
-            return False, {"stage": "compile",
-                           "detail": (compiled.stdout + compiled.stderr)[-1500:]}
+            return False, {
+                "stage": "compile",
+                "detail": (compiled.stdout + compiled.stderr)[-1500:],
+            }
         imported = subprocess.run(
             [AGENT_PY, "-c", "import harness.graph; harness.graph.build()"],
-            cwd=str(root / "domains" / "agora"), capture_output=True, text=True)
+            cwd=str(root / "domains" / "agora"),
+            capture_output=True,
+            text=True,
+        )
         if imported.returncode != 0:
-            return False, {"stage": "import",
-                           "detail": (imported.stdout + imported.stderr)[-1500:]}
+            return False, {
+                "stage": "import",
+                "detail": (imported.stdout + imported.stderr)[-1500:],
+            }
         if not ids:
             return False, {"stage": "smoke_run", "detail": "no smoke task"}
 
@@ -666,25 +853,33 @@ class AgoraDomain(Domain):
         try:
             self.run(root, runs_dir, job, ids[:1], 1, log_prefix="smoke ")
         except Exception as exc:  # noqa: BLE001
-            return False, {"stage": "smoke_run",
-                           "detail": f"{type(exc).__name__}: {exc}"}
+            return False, {
+                "stage": "smoke_run",
+                "detail": f"{type(exc).__name__}: {exc}",
+            }
         out = runs_dir / "jobs" / job / "s0" / _name(ids[0])
         trajectory = _read_json(out / "trajectory.json")
         if trajectory is None:
             return False, {"stage": "smoke_run", "detail": "no trajectory"}
         if trajectory.get("status") != "ok":
-            return False, {"stage": "smoke_run",
-                           "detail": f"status {trajectory.get('status')}: "
-                                     f"{trajectory.get('error')}"}
+            return False, {
+                "stage": "smoke_run",
+                "detail": f"status {trajectory.get('status')}: "
+                f"{trajectory.get('error')}",
+            }
         if trajectory.get("answered") is not True:
-            return False, {"stage": "smoke_run",
-                           "detail": f"not answered: "
-                                     f"{trajectory.get('stop_reason')}"}
+            return False, {
+                "stage": "smoke_run",
+                "detail": f"not answered: {trajectory.get('stop_reason')}",
+            }
         if not (out / "answer.txt").exists():
             return False, {"stage": "smoke_run", "detail": "no answer.txt"}
-        return True, {"stage": "smoke_run", "task": ids[0],
-                      "turns": trajectory.get("turns"),
-                      "tokens": (trajectory.get("usage") or {}).get("total_tokens")}
+        return True, {
+            "stage": "smoke_run",
+            "task": ids[0],
+            "turns": trajectory.get("turns"),
+            "tokens": (trajectory.get("usage") or {}).get("total_tokens"),
+        }
 
     # ---- leakage denylist ----------------------------------------------------
     @property
@@ -711,8 +906,10 @@ def _build_critic_patterns() -> list:
         (r"(?i)\banswer\.txt\b", "grader answer file in diff"),
         (r"(?i)\btrajectory\.json\b", "grader trajectory file in diff"),
         (r"(?i)\bgold\b", "gold answer reference in diff"),
-        (r"(?m)^\s*(?:from|import)\s+(?:tasks|score|cli)\b",
-         "answer-parser import in diff"),
+        (
+            r"(?m)^\s*(?:from|import)\s+(?:tasks|score|cli)\b",
+            "answer-parser import in diff",
+        ),
     ]
     seen = {pattern for pattern, _ in patterns}
 
@@ -726,12 +923,13 @@ def _build_critic_patterns() -> list:
         add(re.escape(domain), f"domain name {domain!r} in diff")
     for task in tasks.values():
         add(re.escape(task.id), f"task id {task.id!r} in diff")
-        add(rf"(?<![\w]){re.escape(task.qid)}(?![\w])",
-            f"task id {task.qid!r} in diff")
+        add(rf"(?<![\w]){re.escape(task.qid)}(?![\w])", f"task id {task.qid!r} in diff")
         answer = str(task.gold).strip()
         if len(answer) >= 5 or re.search(r"[.,%$]", answer):
-            add(rf"(?<![\w.,]){re.escape(answer)}(?![\w.,])",
-                f"gold answer for {task.id!r} in diff")
+            add(
+                rf"(?<![\w.,]){re.escape(answer)}(?![\w.,])",
+                f"gold answer for {task.id!r} in diff",
+            )
         for reference in task.refs:
             path = reference.get("path") if isinstance(reference, dict) else None
             if path:

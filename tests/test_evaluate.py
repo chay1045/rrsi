@@ -1,7 +1,8 @@
 """Gate-2 retrieval metrics at the tool's depth (``recall_file@5``, ...).
 
-    python3 -m pytest -q tests/test_evaluate.py
+python3 -m pytest -q tests/test_evaluate.py
 """
+
 import sqlite3
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
@@ -31,8 +32,11 @@ def test_tool_depth_matches_the_harness_policy():
 
 
 def test_tasks_in_split_keeps_only_the_requested_set():
-    tasks = {("A", "1"): _task("A", "1"), ("A", "2"): _task("A", "2"),
-             ("B", "1"): _task("B", "1")}
+    tasks = {
+        ("A", "1"): _task("A", "1"),
+        ("A", "2"): _task("A", "2"),
+        ("B", "1"): _task("B", "1"),
+    }
     kept = evaluate.tasks_in_split(tasks, {"evolve": ["A/1", "B/1"]}, "evolve")
     assert set(kept) == {("A", "1"), ("B", "1")}
     assert kept[("A", "1")].domain == "A"
@@ -65,8 +69,8 @@ def test_ranks_find_file_and_region_separately(tmp_path, monkeypatch):
     refs = [{"path": "documents/Law/a.md", "page_start": 6, "page_end": 10}]
     hits = [
         ("documents/Law/other.md", 1, 10),  # not gold
-        ("documents/Law/a.md", 1, 2),       # gold file, page 1-5, not the region
-        ("documents/Law/a.md", 4, 5),       # overlaps page 6-10
+        ("documents/Law/a.md", 1, 2),  # gold file, page 1-5, not the region
+        ("documents/Law/a.md", 4, 5),  # overlaps page 6-10
     ]
     assert evaluate.ranks(hits, refs, {}) == (2, 3)
 
@@ -99,10 +103,8 @@ def test_table_row_address_with_nulls_falls_back_to_lines():
     path = "documents/Law/t.csv"
     refs = [{"path": path, "page_start": 3, "page_end": 4}]
     hits = [(path, 3, 4)]
-    assert evaluate.ranks(
-        hits, refs, {}, rows={(path, 3, 4): (None, None)}) == (1, 1)
-    assert evaluate.ranks(
-        hits, refs, {}, rows={(path, 3, 4): (3, None)}) == (1, 1)
+    assert evaluate.ranks(hits, refs, {}, rows={(path, 3, 4): (None, None)}) == (1, 1)
+    assert evaluate.ranks(hits, refs, {}, rows={(path, 3, 4): (3, None)}) == (1, 1)
 
 
 def test_missing_markdown_reference_does_not_crash(tmp_path, monkeypatch):
@@ -156,8 +158,7 @@ def test_rrf_prefers_a_chunk_that_both_rankers_found():
     both = (1, "documents/Law/a.md", 1, 1)
     bm25_only = (2, "documents/Law/b.md", 1, 1)
     dense_only = (3, "documents/Law/c.md", 1, 1)
-    fused = search.reciprocal_rank_fusion(
-        [[bm25_only, both], [dense_only, both]], k=3)
+    fused = search.reciprocal_rank_fusion([[bm25_only, both], [dense_only, both]], k=3)
     assert fused[0] == both
     assert {hit[0] for hit in fused} == {1, 2, 3}
 
@@ -167,7 +168,9 @@ def test_ablation_report_records_the_expected_order_and_verdict():
     weak = {"A": [(None, None)] * 2}
     runs = {"bm25": (weak, 1.0), "dense": (good, 2.0), "hybrid": (good, 3.0)}
     markdown = evaluate.ablation_report(runs, 6.0)
-    assert "| hybrid | 2 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 3 |" in markdown
+    assert (
+        "| hybrid | 2 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 3 |" in markdown
+    )
     assert "Ablation ordering holds" in markdown
     assert "PASS" in markdown
 
@@ -192,8 +195,7 @@ def test_ablation_report_records_rerank_delta_and_ci():
     base = {"A": [(None, None), (1, 1), (2, 2), (None, None)]}
     tuned = {"A": [(1, 1), (1, 1), (2, 2), (None, None)]}
     runs = {"hybrid": (base, 1.0), "hybrid+rerank": (tuned, 1.5)}
-    markdown = evaluate.ablation_report(
-        runs, 2.0, rerank_seconds=0.5, rerank_calls=4)
+    markdown = evaluate.ablation_report(runs, 2.0, rerank_seconds=0.5, rerank_calls=4)
     assert "Rerank delta at the tool depth: recall_file@5 +0.250" in markdown
     assert "Rerank delta at top-10: recall_file@10 +0.250" in markdown
     assert "95% CI" in markdown
@@ -208,8 +210,11 @@ def test_rerank_requires_the_hybrid_mode(capsys):
 
 
 def test_main_defaults_to_the_evolve_split(tmp_path, monkeypatch):
-    tasks = {("A", "1"): _task("A", "1"), ("A", "2"): _task("A", "2"),
-             ("A", "3"): _task("A", "3")}
+    tasks = {
+        ("A", "1"): _task("A", "1"),
+        ("A", "2"): _task("A", "2"),
+        ("A", "3"): _task("A", "3"),
+    }
     split = {"smoke": [], "evolve": ["A/1", "A/2"], "heldout": ["A/3"]}
     monkeypatch.setattr(evaluate.agora_tasks, "load_tasks", lambda: dict(tasks))
     monkeypatch.setattr(evaluate.agora_split, "load_split", lambda: split)
@@ -223,8 +228,9 @@ def test_main_defaults_to_the_evolve_split(tmp_path, monkeypatch):
     evaluate.main(["--mode", "bm25", "--out", str(tmp_path / "evolve.md")])
     assert seen["tasks"] == {("A", "1"), ("A", "2")}
 
-    evaluate.main(["--split", "heldout", "--mode", "bm25",
-                   "--out", str(tmp_path / "heldout.md")])
+    evaluate.main(
+        ["--split", "heldout", "--mode", "bm25", "--out", str(tmp_path / "heldout.md")]
+    )
     assert seen["tasks"] == {("A", "3")}
 
 
@@ -247,8 +253,18 @@ def test_main_runs_a_weighted_hybrid_pass_per_preset(tmp_path, monkeypatch):
 
     monkeypatch.setattr(evaluate, "evaluate", fake_evaluate)
     out = tmp_path / "report.md"
-    evaluate.main(["--mode", "hybrid", "--rrf-weights", "1:0.5",
-                   "--rrf-weights", "1:2", "--out", str(out)])
+    evaluate.main(
+        [
+            "--mode",
+            "hybrid",
+            "--rrf-weights",
+            "1:0.5",
+            "--rrf-weights",
+            "1:2",
+            "--out",
+            str(out),
+        ]
+    )
     assert calls == [None, (1.0, 0.5), (1.0, 2.0)]
     markdown = out.read_text(encoding="utf-8")
     assert "RRF sweep (bm25:dense), no rerank:" in markdown
@@ -266,8 +282,7 @@ def test_split_argument_has_no_all_option(capsys):
 
 def test_ablation_report_marks_the_rerank_as_measured():
     scored = [(1, None)] * 5 + [(1, 1)] * 3 + [(None, None)] * 2
-    runs = {"hybrid": ({"A": scored}, 1.0),
-            "hybrid+rerank": ({"A": list(scored)}, 1.0)}
+    runs = {"hybrid": ({"A": scored}, 1.0), "hybrid+rerank": ({"A": list(scored)}, 1.0)}
     markdown = evaluate.ablation_report(runs, 2.0)
     assert "measured below" in markdown
     assert "worth measuring" not in markdown
@@ -292,8 +307,7 @@ def test_heldout_report_prints_the_phase_6_banner():
     assert "Phase 6 only, not for tuning" in heldout
     evolve = evaluate.report(scored, "hybrid", 1.0, split="evolve")
     assert "Phase 6 only, not for tuning" not in evolve
-    ablation = evaluate.ablation_report({"hybrid": (scored, 1.0)}, 1.0,
-                                        split="heldout")
+    ablation = evaluate.ablation_report({"hybrid": (scored, 1.0)}, 1.0, split="heldout")
     assert "Phase 6 only, not for tuning" in ablation
 
 
@@ -301,32 +315,42 @@ def test_at_depth_counts_only_ranks_inside_the_prefix():
     per_domain = {"A": [(7, 7), (1, 1)]}
     assert evaluate.at_depth(per_domain, 5) == {"A": [(None, None), (1, 1)]}
     markdown = evaluate.ablation_report({"hybrid": (per_domain, 1.0)}, 1.0)
-    assert "| hybrid | 2 | 0.500 | 0.500 | 0.500 | 1.000 | 1.000 | 0.571 | 1 |" in markdown
+    assert (
+        "| hybrid | 2 | 0.500 | 0.500 | 0.500 | 1.000 | 1.000 | 0.571 | 1 |" in markdown
+    )
 
 
 def test_ablation_report_applies_the_rerank_pin_rule():
     base = {"A": [(1, 1)] * 4}
     runs = {"hybrid": (base, 1.0), "hybrid+rerank": ({"A": [(None, None)] * 4}, 1.0)}
     markdown = evaluate.ablation_report(runs, 2.0, split="evolve")
-    assert ("Rerank pin (issue #33 rule: keep on unless the evolve file-recall CI "
-            "at the tool depth lies entirely below zero): off by rule.") in markdown
+    assert (
+        "Rerank pin (issue #33 rule: keep on unless the evolve file-recall CI "
+        "at the tool depth lies entirely below zero): off by rule."
+    ) in markdown
 
     runs["hybrid+rerank"] = (base, 1.0)
     markdown = evaluate.ablation_report(runs, 2.0, split="evolve")
-    assert ("Rerank pin (issue #33 rule: keep on unless the evolve file-recall CI "
-            "at the tool depth lies entirely below zero): keep on.") in markdown
+    assert (
+        "Rerank pin (issue #33 rule: keep on unless the evolve file-recall CI "
+        "at the tool depth lies entirely below zero): keep on."
+    ) in markdown
     assert "Rerank pin" not in evaluate.ablation_report(runs, 2.0, split="heldout")
 
 
 def test_ablation_report_shows_the_best_rrf_preset_once():
     base = {"A": [(2, 2), (None, None)]}
     full = {"A": [(1, 1), (1, 1)]}
-    runs = {"hybrid": (base, 1.0), "hybrid (RRF 1:0.5)": (full, 1.0),
-            "hybrid (RRF 1:2)": (base, 1.0)}
+    runs = {
+        "hybrid": (base, 1.0),
+        "hybrid (RRF 1:0.5)": (full, 1.0),
+        "hybrid (RRF 1:2)": (base, 1.0),
+    }
     markdown = evaluate.ablation_report(runs, 2.0)
     lines = markdown.splitlines()
-    hybrid_row = next(index for index, line in enumerate(lines)
-                      if line.startswith("| hybrid |"))
+    hybrid_row = next(
+        index for index, line in enumerate(lines) if line.startswith("| hybrid |")
+    )
     assert lines[hybrid_row + 1].startswith("| hybrid (RRF 1:0.5) |")
     assert markdown.count("| hybrid (RRF 1:0.5) |") == 1
     assert "| hybrid (RRF 1:2) |" not in markdown
@@ -335,14 +359,24 @@ def test_ablation_report_shows_the_best_rrf_preset_once():
     assert "Not adopted: the tool path keeps 1:1 (issue #33 follow-up)." in prose
 
     default = evaluate.ablation_report(
-        {"hybrid": (base, 1.0), "hybrid (RRF 1:0.5)": (base, 1.0),
-         "hybrid (RRF 1:2)": (base, 1.0)}, 2.0)
+        {
+            "hybrid": (base, 1.0),
+            "hybrid (RRF 1:0.5)": (base, 1.0),
+            "hybrid (RRF 1:2)": (base, 1.0),
+        },
+        2.0,
+    )
     assert "| hybrid (RRF" not in default
     assert "the default `hybrid` (1:1) wins" in default
 
     better = evaluate.ablation_report(
-        {"hybrid": (full, 1.0), "hybrid (RRF 1:0.5)": (base, 1.0),
-         "hybrid (RRF 1:2)": (base, 1.0)}, 2.0)
+        {
+            "hybrid": (full, 1.0),
+            "hybrid (RRF 1:0.5)": (base, 1.0),
+            "hybrid (RRF 1:2)": (base, 1.0),
+        },
+        2.0,
+    )
     assert "| hybrid (RRF" not in better
     assert "the default `hybrid` (1:1) wins" in better
 
@@ -371,8 +405,20 @@ def _search_db(path, hits):
     con.executemany(
         "INSERT INTO chunks (chunk_id, domain, doc_path, line_start, line_end,"
         " heading_path, text, cjk) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [(hit[0], "", hit[1], hit[2], hit[3], f"Heading {hit[0]}", f"text {hit[0]}", "")
-         for hit in hits])
+        [
+            (
+                hit[0],
+                "",
+                hit[1],
+                hit[2],
+                hit[3],
+                f"Heading {hit[0]}",
+                f"text {hit[0]}",
+                "",
+            )
+            for hit in hits
+        ],
+    )
     con.commit()
     return con
 
@@ -392,16 +438,20 @@ class FixedReranker:
 
 
 def test_hybrid_top_k_is_a_prefix_of_the_deeper_ranking(tmp_path, monkeypatch):
-    hits = [(index, f"documents/{doc}.md", index, index)
-            for index, doc in enumerate("AAAAABBBBBCCCCCDDDDDEEEEE", 1)]
+    hits = [
+        (index, f"documents/{doc}.md", index, index)
+        for index, doc in enumerate("AAAAABBBBBCCCCCDDDDDEEEEE", 1)
+    ]
     con = _search_db(tmp_path / "index.sqlite", hits)
     try:
         _fuse(monkeypatch, hits)
         for reranker in (None, FixedReranker(list(range(len(hits), 0, -1)))):
-            deep = search.hybrid_chunks(con, "q", [0.0], k=10,
-                                        depth=len(hits), reranker=reranker)
-            shallow = search.hybrid_chunks(con, "q", [0.0], k=5,
-                                           depth=len(hits), reranker=reranker)
+            deep = search.hybrid_chunks(
+                con, "q", [0.0], k=10, depth=len(hits), reranker=reranker
+            )
+            shallow = search.hybrid_chunks(
+                con, "q", [0.0], k=5, depth=len(hits), reranker=reranker
+            )
             assert deep[:5] == shallow
     finally:
         con.close()
@@ -411,14 +461,20 @@ def test_hybrid_chunks_passes_rrf_weights_through(tmp_path, monkeypatch):
     hits = {1: (1, "documents/a.md", 1, 1), 2: (2, "documents/b.md", 1, 1)}
     con = _search_db(tmp_path / "index.sqlite", list(hits.values()))
     try:
-        monkeypatch.setattr(search, "bm25_chunks",
-                            lambda con, query, k: [hits[2], hits[1]])
-        monkeypatch.setattr(search, "dense_chunks",
-                            lambda con, vector, k: [hits[1], hits[2]])
+        monkeypatch.setattr(
+            search, "bm25_chunks", lambda con, query, k: [hits[2], hits[1]]
+        )
+        monkeypatch.setattr(
+            search, "dense_chunks", lambda con, vector, k: [hits[1], hits[2]]
+        )
 
         def order(weights):
-            return [hit[0] for hit in search.hybrid_chunks(
-                con, "q", [0.0], k=2, depth=2, weights=weights)]
+            return [
+                hit[0]
+                for hit in search.hybrid_chunks(
+                    con, "q", [0.0], k=2, depth=2, weights=weights
+                )
+            ]
 
         assert order(None) == order((1.0, 1.0)) == [1, 2]
         assert order((2.0, 1.0)) == [2, 1]
@@ -442,45 +498,60 @@ def test_evaluate_passes_the_rrf_weights_to_hybrid_chunks(tmp_path, monkeypatch)
             return [[0.0] for _ in queries]
 
     monkeypatch.setattr(evaluate, "hybrid_chunks", fake_hybrid)
-    evaluate.evaluate(["A"], {("A", "1"): _task("A", "1")}, mode="hybrid",
-                      embedder=Embedder(), k=5, weights=(1.0, 2.0))
+    evaluate.evaluate(
+        ["A"],
+        {("A", "1"): _task("A", "1")},
+        mode="hybrid",
+        embedder=Embedder(),
+        k=5,
+        weights=(1.0, 2.0),
+    )
     assert seen["weights"] == (1.0, 2.0)
 
 
 def test_evaluate_uses_the_sheet_row_from_the_index(tmp_path, monkeypatch):
     monkeypatch.setattr(evaluate.build, "INDEX_DIR", tmp_path)
     path = "documents/A/t.xlsx"
-    con = _search_db(tmp_path / f"{evaluate.build._slug('A')}.sqlite",
-                     [(1, path, 9, 9)])
+    con = _search_db(
+        tmp_path / f"{evaluate.build._slug('A')}.sqlite", [(1, path, 9, 9)]
+    )
     con.execute("UPDATE chunks SET sheet='Data', row=3, row_end=3 WHERE chunk_id=1")
     con.commit()
     con.close()
     task = evaluate.agora_tasks.Task(
-        "A", "1", "q", "a",
-        [{"path": path, "page_start": 3, "page_end": 3}])
+        "A", "1", "q", "a", [{"path": path, "page_start": 3, "page_end": 3}]
+    )
 
     def fake_bm25(con, query, k):
         return [(1, path, 9, 9)]
 
     monkeypatch.setattr(evaluate, "bm25_chunks", fake_bm25)
-    assert evaluate.evaluate(["A"], {("A", "1"): task}, mode="bm25") == {
-        "A": [(1, 1)]}
+    assert evaluate.evaluate(["A"], {("A", "1"): task}, mode="bm25") == {"A": [(1, 1)]}
 
 
 def test_ranked_results_cap_chunks_per_document(tmp_path, monkeypatch):
-    hits = ([(index, "documents/A.md", index, index) for index in range(1, 6)]
-            + [(index, "documents/B.md", index, index) for index in range(6, 11)]
-            + [(index, "documents/C.md", index, index) for index in range(11, 16)])
+    hits = (
+        [(index, "documents/A.md", index, index) for index in range(1, 6)]
+        + [(index, "documents/B.md", index, index) for index in range(6, 11)]
+        + [(index, "documents/C.md", index, index) for index in range(11, 16)]
+    )
     con = _search_db(tmp_path / "index.sqlite", hits)
     try:
         _fuse(monkeypatch, hits)
         ranked = search.hybrid_ranked(
-            con, "q", [0.0], k=5, depth=len(hits),
-            reranker=FixedReranker(list(range(len(hits), 0, -1))))
+            con,
+            "q",
+            [0.0],
+            k=5,
+            depth=len(hits),
+            reranker=FixedReranker(list(range(len(hits), 0, -1))),
+        )
         docs = [hit[1] for hit, _ in ranked]
         assert len(docs) == 5
-        assert [docs.count(doc) for doc in
-                ("documents/A.md", "documents/B.md", "documents/C.md")] == [2, 2, 1]
+        assert [
+            docs.count(doc)
+            for doc in ("documents/A.md", "documents/B.md", "documents/C.md")
+        ] == [2, 2, 1]
     finally:
         con.close()
 
@@ -491,13 +562,23 @@ def test_best_score_below_the_floor_returns_no_hits(tmp_path, monkeypatch):
     try:
         _fuse(monkeypatch, hits)
         ranked = search.hybrid_ranked(
-            con, "q", [0.0], k=5, depth=len(hits),
-            reranker=FixedReranker([search.MIN_RERANK_SCORE / 2] * len(hits)))
+            con,
+            "q",
+            [0.0],
+            k=5,
+            depth=len(hits),
+            reranker=FixedReranker([search.MIN_RERANK_SCORE / 2] * len(hits)),
+        )
         assert ranked == []
 
         kept = search.hybrid_ranked(
-            con, "q", [0.0], k=5, depth=len(hits),
-            reranker=FixedReranker([search.MIN_RERANK_SCORE] * len(hits)))
+            con,
+            "q",
+            [0.0],
+            k=5,
+            depth=len(hits),
+            reranker=FixedReranker([search.MIN_RERANK_SCORE] * len(hits)),
+        )
         assert len(kept) == len(hits)
     finally:
         con.close()

@@ -36,9 +36,12 @@ class ScoreHandler(BaseHTTPRequestHandler):
         if ScoreHandler.bad:
             payload = {"data": []}
         else:
-            payload = {"data": [
-                {"index": index, "score": float(document.split()[-1])}
-                for index, document in enumerate(documents)]}
+            payload = {
+                "data": [
+                    {"index": index, "score": float(document.split()[-1])}
+                    for index, document in enumerate(documents)
+                ]
+            }
         data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -117,8 +120,7 @@ def test_transient_failure_is_retried_once(monkeypatch):
             return False
 
         def read(self):
-            return json.dumps(
-                {"data": [{"index": 0, "score": 0.5}]}).encode()
+            return json.dumps({"data": [{"index": 0, "score": 0.5}]}).encode()
 
     def flaky(*args, **kwargs):
         calls.append(1)
@@ -166,13 +168,11 @@ def test_search_uses_the_pinned_reranker(monkeypatch):
     monkeypatch.setattr(rerank, "from_env", lambda: sentinel)
 
     monkeypatch.setenv("AGORA_RERANK", "1")
-    assert search.hybrid_search_ranked(
-        None, "q", 5, encoder=lambda query: [0.0]) == []
+    assert search.hybrid_search_ranked(None, "q", 5, encoder=lambda query: [0.0]) == []
     assert seen[-1] is sentinel
 
     monkeypatch.setenv("AGORA_RERANK", "0")
-    assert search.hybrid_search_ranked(
-        None, "q", 5, encoder=lambda query: [0.0]) == []
+    assert search.hybrid_search_ranked(None, "q", 5, encoder=lambda query: [0.0]) == []
     assert seen[-1] is None
 
 
@@ -182,41 +182,65 @@ def _context(tmp_path: Path) -> tools.Context:
     con = sqlite3.connect(index_dir / "test-domain.sqlite")
     con.execute(
         "CREATE TABLE chunks (chunk_id INTEGER PRIMARY KEY, doc_path TEXT,"
-        " line_start INTEGER, line_end INTEGER, heading_path TEXT, text TEXT)")
+        " line_start INTEGER, line_end INTEGER, heading_path TEXT, text TEXT)"
+    )
     con.executemany(
         "INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)",
-        [(1, "doc1.md", 1, 1, "Heading 1", "snippet 1"),
-         (2, "doc2.md", 2, 2, "Heading 2", "snippet 2")])
+        [
+            (1, "doc1.md", 1, 1, "Heading 1", "snippet 1"),
+            (2, "doc2.md", 2, 2, "Heading 2", "snippet 2"),
+        ],
+    )
     con.commit()
     con.close()
-    return tools.Context(domain="Test Domain", data_dir=tmp_path,
-                         index_dir=index_dir)
+    return tools.Context(domain="Test Domain", data_dir=tmp_path, index_dir=index_dir)
 
 
 def test_dead_endpoint_returns_rrf_hits_and_the_episode_completes(
-        tmp_path, monkeypatch, capsys):
+    tmp_path, monkeypatch, capsys
+):
     ctx = _context(tmp_path)
     hits = [(1, "doc1.md", 1, 1), (2, "doc2.md", 2, 2)]
 
     monkeypatch.setattr(search, "bm25_chunks", lambda con, query, k: hits)
     monkeypatch.setattr(search, "dense_chunks", lambda con, vector, k: hits)
-    monkeypatch.setattr(search, "_chunk_texts",
-                        lambda con, ids: [f"text {index}" for index in ids])
-    monkeypatch.setattr(search, "_query_encoder",
-                        lambda: (lambda query: [0.0]))
+    monkeypatch.setattr(
+        search, "_chunk_texts", lambda con, ids: [f"text {index}" for index in ids]
+    )
+    monkeypatch.setattr(search, "_query_encoder", lambda: lambda query: [0.0])
     monkeypatch.setenv("AGORA_RERANK", "1")
     monkeypatch.setenv("AGORA_RERANK_URL", "http://127.0.0.1:1/score")
 
     task = cli.tasks.Task("Test Domain", "q_0001", "what?", "done", [])
     replies = [
-        {"role": "assistant", "content": None, "tool_calls": [{
-            "id": "c1", "type": "function",
-            "function": {"name": "search_docs",
-                         "arguments": json.dumps({"query": "q"})}}]},
-        {"role": "assistant", "content": None, "tool_calls": [{
-            "id": "c2", "type": "function",
-            "function": {"name": "answer",
-                         "arguments": json.dumps({"value": "done"})}}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "search_docs",
+                        "arguments": json.dumps({"query": "q"}),
+                    },
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {
+                        "name": "answer",
+                        "arguments": json.dumps({"value": "done"}),
+                    },
+                }
+            ],
+        },
     ]
 
     def client(messages, specs, force=None):
@@ -228,7 +252,10 @@ def test_dead_endpoint_returns_rrf_hits_and_the_episode_completes(
     assert trajectory["retrieval"]["rerank_calls"] == 1
     assert trajectory["retrieval"]["rerank_fallbacks"] == 1
     assert trajectory["retrieval"]["rerank_fallback"] is True
-    result = next(message["content"] for message in trajectory["messages"]
-                  if message.get("role") == "tool")
+    result = next(
+        message["content"]
+        for message in trajectory["messages"]
+        if message.get("role") == "tool"
+    )
     assert result.startswith("[1] ")
     assert "rerank fallback" in capsys.readouterr().err

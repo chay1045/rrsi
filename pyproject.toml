@@ -44,7 +44,7 @@ coding = [
     # Terminal-Bench 2.1 / SWE-bench Verified through harbor
     "harbor>=0.18",
 ]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "ruff>=0.6"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -56,3 +56,12 @@ include = ["rrsi*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+# Vendored harness code is a fork and is not reformatted.
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

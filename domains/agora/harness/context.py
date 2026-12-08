@@ -27,9 +27,11 @@ import json
 from . import policy, prompts
 
 
-SUMMARY_PREFIX = ("The conversation history before this point was compacted "
-                  "into the following summary. Continue the task from the kept "
-                  "messages.")
+SUMMARY_PREFIX = (
+    "The conversation history before this point was compacted "
+    "into the following summary. Continue the task from the kept "
+    "messages."
+)
 
 
 def message_chars(message: dict) -> int:
@@ -58,8 +60,9 @@ def chars_per_token(anchor: dict | None = None) -> float:
     return policy.CHARS_PER_TOKEN
 
 
-def estimate(messages: list[dict], specs: list[dict] | None = None,
-             anchor: dict | None = None) -> int:
+def estimate(
+    messages: list[dict], specs: list[dict] | None = None, anchor: dict | None = None
+) -> int:
     """Estimated prompt tokens for ``messages``.
 
     ``anchor`` is the last request the endpoint measured: its exact prompt
@@ -75,8 +78,9 @@ def estimate(messages: list[dict], specs: list[dict] | None = None,
     return int(size / ratio)
 
 
-def cut_point(messages: list[dict], keep_tokens: int | None = None,
-              ratio: float | None = None) -> int | None:
+def cut_point(
+    messages: list[dict], keep_tokens: int | None = None, ratio: float | None = None
+) -> int | None:
     """Index where the verbatim tail starts, or None when it cannot be cut.
 
     Walk back from the newest message until the tail holds ``keep_tokens`` and
@@ -126,32 +130,37 @@ def drop_oldest_block(messages: list[dict]) -> list[dict]:
 
 
 def is_summary(message: dict) -> bool:
-    return (message.get("role") == "user"
-            and str(message.get("content") or "").startswith(SUMMARY_PREFIX))
+    return message.get("role") == "user" and str(
+        message.get("content") or ""
+    ).startswith(SUMMARY_PREFIX)
 
 
 def previous_summary(older: list[dict]) -> str | None:
     """The checkpoint the previous compaction inserted, if it is in ``older``."""
     for message in older:
         if is_summary(message):
-            text = str(message.get("content") or "")[len(SUMMARY_PREFIX):].strip()
+            text = str(message.get("content") or "")[len(SUMMARY_PREFIX) :].strip()
             if text.startswith("<summary>"):
-                text = text[len("<summary>"):].lstrip()
+                text = text[len("<summary>") :].lstrip()
             if text.endswith("</summary>"):
-                text = text[:-len("</summary>")].rstrip()
+                text = text[: -len("</summary>")].rstrip()
             return text
     return None
 
 
 def summary_message(text: str) -> dict:
-    return {"role": "user",
-            "content": f"{SUMMARY_PREFIX}\n<summary>\n{text.strip()}\n</summary>"}
+    return {
+        "role": "user",
+        "content": f"{SUMMARY_PREFIX}\n<summary>\n{text.strip()}\n</summary>",
+    }
 
 
 def summary_messages(request: str) -> list[dict]:
     """The exact message list the summarization call sends."""
-    return [{"role": "system", "content": prompts.SUMMARY_SYSTEM},
-            {"role": "user", "content": request}]
+    return [
+        {"role": "system", "content": prompts.SUMMARY_SYSTEM},
+        {"role": "user", "content": request},
+    ]
 
 
 def render_transcript(messages: list[dict]) -> str:
@@ -167,8 +176,10 @@ def render_transcript(messages: list[dict]) -> str:
                 blocks.append(f"[Assistant]\n{content}")
             for call in message.get("tool_calls") or []:
                 function = call.get("function") or {}
-                blocks.append(f"[Tool call {function.get('name')}]\n"
-                              + str(function.get("arguments") or ""))
+                blocks.append(
+                    f"[Tool call {function.get('name')}]\n"
+                    + str(function.get("arguments") or "")
+                )
         elif role == "tool":
             blocks.append(f"[Tool result]\n{content}")
         elif role == "user":
@@ -178,19 +189,24 @@ def render_transcript(messages: list[dict]) -> str:
     return "\n\n".join(blocks)
 
 
-def summary_request(task: str, transcript: str, previous: str | None = None,
-                    notes: str | None = None) -> str:
+def summary_request(
+    task: str, transcript: str, previous: str | None = None, notes: str | None = None
+) -> str:
     """The one user message for the summarization call.
 
     The data comes first and the instructions last, as in pi and OpenCode:
     after a long transcript, the most recent text is the one the model follows.
     """
-    parts = [f"<task>\n{task}\n</task>",
-             f"<conversation>\n{transcript}\n</conversation>"]
+    parts = [
+        f"<task>\n{task}\n</task>",
+        f"<conversation>\n{transcript}\n</conversation>",
+    ]
     if previous:
-        parts.append("Merge the previous summary below with the conversation. "
-                     "Newer history wins; keep unresolved evidence and "
-                     "questions.")
+        parts.append(
+            "Merge the previous summary below with the conversation. "
+            "Newer history wins; keep unresolved evidence and "
+            "questions."
+        )
         parts.append(f"<previous-summary>\n{previous}\n</previous-summary>")
     if notes:
         parts.append(f"<notes>\n{notes}\n</notes>")

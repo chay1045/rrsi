@@ -45,14 +45,18 @@ from pathlib import Path
 AUTHOR = ["-c", "user.email=rrsi@localhost", "-c", "user.name=rrsi"]
 
 
-def sh(cmd: list[str], cwd: Path | str, check: bool = False) -> subprocess.CompletedProcess:
+def sh(
+    cmd: list[str], cwd: Path | str, check: bool = False
+) -> subprocess.CompletedProcess:
     r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
     if check and r.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)} failed in {cwd}: {r.stderr[-800:]}")
     return r
 
 
-def git(cwd: Path | str, *args: str, check: bool = False) -> subprocess.CompletedProcess:
+def git(
+    cwd: Path | str, *args: str, check: bool = False
+) -> subprocess.CompletedProcess:
     return sh(["git", *AUTHOR, *args], cwd, check=check)
 
 
@@ -69,7 +73,10 @@ def tree_hash(cwd, ref: str, path: str) -> str:
 
 
 def branch_exists(cwd, name: str) -> bool:
-    return git(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}").returncode == 0
+    return (
+        git(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}").returncode
+        == 0
+    )
 
 
 def ensure_branch(cwd, name: str, start: str = "HEAD") -> None:

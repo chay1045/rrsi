@@ -15,21 +15,22 @@ import sys
 from pathlib import Path
 
 AGORA = Path(__file__).resolve().parents[1] / "domains" / "agora"
-OVERRIDES = ("AGORA_TEMPERATURE", "AGORA_CONTEXT_WINDOW",
-             "AGORA_SUMMARY_MAX_TOKENS")
-READ = ("import json\n"
-        "from harness import policy\n"
-        "print(json.dumps([policy.TEMPERATURE, policy.CONTEXT_WINDOW,"
-        " policy.CONTEXT_TOKENS, policy.KEEP_RECENT_TOKENS,"
-        " policy.SUMMARY_MAX_TOKENS]))")
+OVERRIDES = ("AGORA_TEMPERATURE", "AGORA_CONTEXT_WINDOW", "AGORA_SUMMARY_MAX_TOKENS")
+READ = (
+    "import json\n"
+    "from harness import policy\n"
+    "print(json.dumps([policy.TEMPERATURE, policy.CONTEXT_WINDOW,"
+    " policy.CONTEXT_TOKENS, policy.KEEP_RECENT_TOKENS,"
+    " policy.SUMMARY_MAX_TOKENS]))"
+)
 
 
 def _read(**overrides: str) -> list:
-    env = {name: value for name, value in os.environ.items()
-           if name not in OVERRIDES}
+    env = {name: value for name, value in os.environ.items() if name not in OVERRIDES}
     env.update(overrides)
-    result = subprocess.run([sys.executable, "-c", READ], cwd=AGORA, env=env,
-                            capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-c", READ], cwd=AGORA, env=env, capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 

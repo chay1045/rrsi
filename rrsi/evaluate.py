@@ -50,9 +50,9 @@ from pathlib import Path
 
 @dataclass
 class TaskResult:
-    rewards: list[float]                  # one per trial, missing trials -> 0.0
-    weights: list[float] = field(default_factory=list)   # default 1.0 each
-    tokens: list = field(default_factory=list)           # int or None per trial
+    rewards: list[float]  # one per trial, missing trials -> 0.0
+    weights: list[float] = field(default_factory=list)  # default 1.0 each
+    tokens: list = field(default_factory=list)  # int or None per trial
     missing: int = 0
     extra: dict = field(default_factory=dict)
 
@@ -65,33 +65,48 @@ class TaskResult:
     @property
     def mean(self) -> float:
         w = sum(self.weights)
-        return (sum(r * x for r, x in zip(self.rewards, self.weights)) / w) if w else 0.0
+        return (
+            (sum(r * x for r, x in zip(self.rewards, self.weights)) / w) if w else 0.0
+        )
 
 
 @dataclass
 class EvalResult:
     job: str
     k: int
-    per_task: dict                        # task_id -> TaskResult
-    S: float                              # S_hat
-    C: float | None                       # C_hat (None if no token counts)
+    per_task: dict  # task_id -> TaskResult
+    S: float  # S_hat
+    C: float | None  # C_hat (None if no token counts)
     n_expected: int
     missing: int
-    extra: dict = field(default_factory=dict)   # domain aggregates (pass counts, ...)
+    extra: dict = field(default_factory=dict)  # domain aggregates (pass counts, ...)
 
     def to_json(self) -> dict:
-        d = {"job": self.job, "k": self.k, "S": self.S, "C": self.C,
-             "n_expected": self.n_expected, "missing": self.missing,
-             "extra": self.extra,
-             "per_task": {t: asdict(r) for t, r in self.per_task.items()}}
+        d = {
+            "job": self.job,
+            "k": self.k,
+            "S": self.S,
+            "C": self.C,
+            "n_expected": self.n_expected,
+            "missing": self.missing,
+            "extra": self.extra,
+            "per_task": {t: asdict(r) for t, r in self.per_task.items()},
+        }
         return d
 
     @classmethod
     def from_json(cls, d: dict) -> "EvalResult":
         per = {t: TaskResult(**r) for t, r in d["per_task"].items()}
-        return cls(job=d["job"], k=d["k"], per_task=per, S=d["S"], C=d["C"],
-                   n_expected=d["n_expected"], missing=d["missing"],
-                   extra=d.get("extra") or {})
+        return cls(
+            job=d["job"],
+            k=d["k"],
+            per_task=per,
+            S=d["S"],
+            C=d["C"],
+            n_expected=d["n_expected"],
+            missing=d["missing"],
+            extra=d.get("extra") or {},
+        )
 
     def save(self, path: Path | str) -> None:
         Path(path).write_text(json.dumps(self.to_json(), indent=1))
@@ -101,7 +116,9 @@ class EvalResult:
         return cls.from_json(json.loads(Path(path).read_text()))
 
 
-def aggregate(job: str, k: int, per_task: dict, extra: dict | None = None) -> EvalResult:
+def aggregate(
+    job: str, k: int, per_task: dict, extra: dict | None = None
+) -> EvalResult:
     """Fold per-task trial records into S_hat and C_hat."""
     num = den = 0.0
     toks = []
@@ -112,15 +129,27 @@ def aggregate(job: str, k: int, per_task: dict, extra: dict | None = None) -> Ev
             den += w
         toks += [x for x in tr.tokens if isinstance(x, (int, float)) and x > 0]
         missing += tr.missing
-    return EvalResult(job=job, k=k, per_task=per_task,
-                      S=(num / den) if den else 0.0,
-                      C=(sum(toks) / len(toks)) if toks else None,
-                      n_expected=len(per_task) * k, missing=missing,
-                      extra=dict(extra or {}))
+    return EvalResult(
+        job=job,
+        k=k,
+        per_task=per_task,
+        S=(num / den) if den else 0.0,
+        C=(sum(toks) / len(toks)) if toks else None,
+        n_expected=len(per_task) * k,
+        missing=missing,
+        extra=dict(extra or {}),
+    )
 
 
-def evaluate(domain, root: Path, runs_dir: Path, job: str, ids: list[str],
-             k: int, log_prefix: str = "") -> EvalResult:
+def evaluate(
+    domain,
+    root: Path,
+    runs_dir: Path,
+    job: str,
+    ids: list[str],
+    k: int,
+    log_prefix: str = "",
+) -> EvalResult:
     """Run H' (the harness checked out under `root`) on `ids` with k trials and
     score it. Resume-safe: the domain runner fills only missing trials."""
     domain.run(root, runs_dir, job, ids, k, log_prefix=log_prefix)

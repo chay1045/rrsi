@@ -35,21 +35,22 @@ import build  # same directory: cjk_split and the sqlite-vec loader
 import rerank  # same directory: the /score client (stdlib only)
 
 K = 10
-DEPTH = 50       # candidates per ranker before fusion
+DEPTH = 50  # candidates per ranker before fusion
 RERANK_DEPTH = 50  # RRF candidates sent to the cross-encoder
-RRF_K = 60       # the standard reciprocal-rank-fusion constant
+RRF_K = 60  # the standard reciprocal-rank-fusion constant
 PER_DOCUMENT = 2  # issue #31: at most two chunks per file, so the default five
-                  # hits can cover three files when the corpus allows it
+# hits can cover three files when the corpus allows it
 MIN_RERANK_SCORE = 0.005  # below this best score, return no hits. The score is
-                          # a pair probability, not a calibrated "can answer"
-                          # signal, so the cut only rejects the noise floor.
-HIGH_RERANK_SCORE = 0.5   # high/low label boundary for the tool output
+# a pair probability, not a calibrated "can answer"
+# signal, so the cut only rejects the noise floor.
+HIGH_RERANK_SCORE = 0.5  # high/low label boundary for the tool output
 WORD = re.compile(r"[A-Za-z0-9]+")
 CJK_RUN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+")
 STOP = frozenset(
     "a an and are as at be been by can does do for from had has have how if in into "
     "is it its may not of on or that the their then there these this to was were "
-    "what when where which who whose why will with".split())
+    "what when where which who whose why will with".split()
+)
 
 Hit = tuple[int, str, int, int]  # chunk_id, doc_path, line_start, line_end
 Ranked = tuple[Hit, float | None]  # hit and rerank score; None when reranking is off
@@ -66,13 +67,15 @@ RETRIEVAL_STATS: dict[str, object] = {
 
 def reset_retrieval_stats() -> None:
     """Start an episode with a closed circuit and empty counters."""
-    RETRIEVAL_STATS.update({
-        "rerank_enabled": rerank.enabled(),
-        "rerank_calls": 0,
-        "rerank_fallbacks": 0,
-        "rerank_fallback": False,
-        "last_rerank_error": None,
-    })
+    RETRIEVAL_STATS.update(
+        {
+            "rerank_enabled": rerank.enabled(),
+            "rerank_calls": 0,
+            "rerank_fallbacks": 0,
+            "rerank_fallback": False,
+            "last_rerank_error": None,
+        }
+    )
     rerank.reset_breaker()
 
 
@@ -83,8 +86,7 @@ def retrieval_stats() -> dict:
 
 def _record_fallback(exc: Exception) -> None:
     message = f"{type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS]
-    RETRIEVAL_STATS["rerank_fallbacks"] = int(
-        RETRIEVAL_STATS["rerank_fallbacks"]) + 1
+    RETRIEVAL_STATS["rerank_fallbacks"] = int(RETRIEVAL_STATS["rerank_fallbacks"]) + 1
     RETRIEVAL_STATS["rerank_fallback"] = True
     RETRIEVAL_STATS["last_rerank_error"] = message
 
@@ -122,10 +124,11 @@ def _chunk_hits(con: sqlite3.Connection, chunk_ids: Sequence[int]) -> list[Hit]:
     marks = ",".join("?" * len(chunk_ids))
     rows = con.execute(
         f"SELECT chunk_id, doc_path, line_start, line_end FROM chunks"
-        f" WHERE chunk_id IN ({marks})", list(chunk_ids)).fetchall()
+        f" WHERE chunk_id IN ({marks})",
+        list(chunk_ids),
+    ).fetchall()
     found = {row[0]: row[1:] for row in rows}
-    return [(chunk_id, *found[chunk_id])
-            for chunk_id in chunk_ids if chunk_id in found]
+    return [(chunk_id, *found[chunk_id]) for chunk_id in chunk_ids if chunk_id in found]
 
 
 def _chunk_texts(con: sqlite3.Connection, chunk_ids: Sequence[int]) -> list[str]:
@@ -134,18 +137,19 @@ def _chunk_texts(con: sqlite3.Connection, chunk_ids: Sequence[int]) -> list[str]
         return []
     marks = ",".join("?" * len(chunk_ids))
     rows = con.execute(
-        f"SELECT chunk_id, heading_path, text FROM chunks"
-        f" WHERE chunk_id IN ({marks})", list(chunk_ids)).fetchall()
+        f"SELECT chunk_id, heading_path, text FROM chunks WHERE chunk_id IN ({marks})",
+        list(chunk_ids),
+    ).fetchall()
     found = {row[0]: (row[1], row[2]) for row in rows}
     missing = [chunk_id for chunk_id in chunk_ids if chunk_id not in found]
     if missing:
         raise RuntimeError(f"chunks missing from the index: {missing[:3]}")
-    return [f"{found[chunk_id][0]}\n{found[chunk_id][1]}"
-            for chunk_id in chunk_ids]
+    return [f"{found[chunk_id][0]}\n{found[chunk_id][1]}" for chunk_id in chunk_ids]
 
 
-def dense_chunks(con: sqlite3.Connection, vector: Sequence[float],
-                 k: int = K) -> list[Hit]:
+def dense_chunks(
+    con: sqlite3.Connection, vector: Sequence[float], k: int = K
+) -> list[Hit]:
     """Top-k cosine neighbours with ids, best first."""
     from embed import DIMS
 
@@ -161,9 +165,12 @@ def dense_chunks(con: sqlite3.Connection, vector: Sequence[float],
     return _chunk_hits(con, [row[0] for row in rows])
 
 
-def reciprocal_rank_fusion(rankings: Sequence[Sequence[Hit]], k: int = K,
-                            rrf_k: int = RRF_K,
-                            weights: Sequence[float] | None = None) -> list[Hit]:
+def reciprocal_rank_fusion(
+    rankings: Sequence[Sequence[Hit]],
+    k: int = K,
+    rrf_k: int = RRF_K,
+    weights: Sequence[float] | None = None,
+) -> list[Hit]:
     """Fuse ranked chunk lists with reciprocal rank fusion.
 
     score(d) = sum over lists of weight / (rrf_k + rank), 1-based. Ties break by
@@ -174,8 +181,7 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[Hit]], k: int = K,
     if weights is None:
         weights = [1.0] * len(rankings)
     if len(weights) != len(rankings):
-        raise ValueError(
-            f"got {len(weights)} weights for {len(rankings)} rankings")
+        raise ValueError(f"got {len(weights)} weights for {len(rankings)} rankings")
     if any(not 0.0 <= weight < float("inf") for weight in weights):
         raise ValueError(f"weights must be finite and non-negative, got {weights}")
     if rankings and not sum(weights) > 0:
@@ -189,15 +195,18 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[Hit]], k: int = K,
             scores[chunk_id] = scores.get(chunk_id, 0.0) + weight / (rrf_k + rank)
             best[chunk_id] = min(best.get(chunk_id, rank), rank)
             hits.setdefault(chunk_id, hit)
-    order = sorted(scores, key=lambda chunk_id: (-scores[chunk_id],
-                                                 best[chunk_id], chunk_id))
+    order = sorted(
+        scores, key=lambda chunk_id: (-scores[chunk_id], best[chunk_id], chunk_id)
+    )
     return [hits[chunk_id] for chunk_id in order[:k]]
 
 
 def _query_encoder() -> Callable[[str], Sequence[float]]:
     def encode(query: str):
         import embed
+
         return embed.encode_query(query)
+
     return encode
 
 
@@ -208,8 +217,9 @@ def confidence(score: float | None) -> str | None:
     return "high" if score >= HIGH_RERANK_SCORE else "low"
 
 
-def _diversify(ranked: Sequence[Ranked], k: int,
-               per_document: int | None) -> list[Ranked]:
+def _diversify(
+    ranked: Sequence[Ranked], k: int, per_document: int | None
+) -> list[Ranked]:
     """Keep the best ``k`` hits with at most ``per_document`` per file.
 
     ``per_document`` is ``None`` to disable the cap. The input is already in
@@ -232,13 +242,19 @@ def _diversify(ranked: Sequence[Ranked], k: int,
     return kept
 
 
-def hybrid_ranked(con: sqlite3.Connection, query: str,
-                  vector: Sequence[float], k: int = K, depth: int = DEPTH,
-                  reranker: rerank.Reranker | None = None,
-                  per_document: int | None = PER_DOCUMENT,
-                  min_score: float | None = MIN_RERANK_SCORE,
-                  fallback_on_error: bool = False, *,
-                  weights: Sequence[float] | None = None) -> list[Ranked]:
+def hybrid_ranked(
+    con: sqlite3.Connection,
+    query: str,
+    vector: Sequence[float],
+    k: int = K,
+    depth: int = DEPTH,
+    reranker: rerank.Reranker | None = None,
+    per_document: int | None = PER_DOCUMENT,
+    min_score: float | None = MIN_RERANK_SCORE,
+    fallback_on_error: bool = False,
+    *,
+    weights: Sequence[float] | None = None,
+) -> list[Ranked]:
     """BM25 top-``depth`` + dense top-``depth`` -> RRF -> ranked top-``k``.
 
     The RRF top-``RERANK_DEPTH`` is the candidate pool. With a ``reranker``,
@@ -253,15 +269,16 @@ def hybrid_ranked(con: sqlite3.Connection, query: str,
     """
     fused = reciprocal_rank_fusion(
         [bm25_chunks(con, query, depth), dense_chunks(con, vector, depth)],
-        RERANK_DEPTH, weights=weights)
+        RERANK_DEPTH,
+        weights=weights,
+    )
     if not fused:
         return []
     if reranker is None:
         ranked: list[Ranked] = [(hit, None) for hit in fused]
     else:
         try:
-            scores = reranker.score(
-                query, _chunk_texts(con, [hit[0] for hit in fused]))
+            scores = reranker.score(query, _chunk_texts(con, [hit[0] for hit in fused]))
         except Exception as exc:
             if not fallback_on_error:
                 raise
@@ -273,16 +290,33 @@ def hybrid_ranked(con: sqlite3.Connection, query: str,
     return _diversify(ranked, k, per_document)
 
 
-def hybrid_chunks(con: sqlite3.Connection, query: str, vector: Sequence[float],
-                  k: int = K, depth: int = DEPTH,
-                  reranker: rerank.Reranker | None = None,
-                  per_document: int | None = PER_DOCUMENT,
-                  min_score: float | None = MIN_RERANK_SCORE, *,
-                  weights: Sequence[float] | None = None) -> list[Hit]:
+def hybrid_chunks(
+    con: sqlite3.Connection,
+    query: str,
+    vector: Sequence[float],
+    k: int = K,
+    depth: int = DEPTH,
+    reranker: rerank.Reranker | None = None,
+    per_document: int | None = PER_DOCUMENT,
+    min_score: float | None = MIN_RERANK_SCORE,
+    *,
+    weights: Sequence[float] | None = None,
+) -> list[Hit]:
     """Hit-only form of ``hybrid_ranked`` for callers that do not need scores."""
-    return [hit for hit, _ in hybrid_ranked(
-        con, query, vector, k, depth, reranker, per_document, min_score,
-        weights=weights)]
+    return [
+        hit
+        for hit, _ in hybrid_ranked(
+            con,
+            query,
+            vector,
+            k,
+            depth,
+            reranker,
+            per_document,
+            min_score,
+            weights=weights,
+        )
+    ]
 
 
 def default_reranker() -> rerank.VllmReranker:
@@ -290,37 +324,59 @@ def default_reranker() -> rerank.VllmReranker:
     return rerank.from_env()
 
 
-def dense_search(con: sqlite3.Connection, query: str, k: int = K, *,
-                 encoder: Callable[[str], Sequence[float]] | None = None
-                 ) -> list[tuple[str, int, int]]:
+def dense_search(
+    con: sqlite3.Connection,
+    query: str,
+    k: int = K,
+    *,
+    encoder: Callable[[str], Sequence[float]] | None = None,
+) -> list[tuple[str, int, int]]:
     """Dense-only path. The encoder defaults to the process-wide model."""
     vector = (encoder or _query_encoder())(query)
-    return [(doc_path, line_start, line_end)
-            for _, doc_path, line_start, line_end in dense_chunks(con, vector, k)]
+    return [
+        (doc_path, line_start, line_end)
+        for _, doc_path, line_start, line_end in dense_chunks(con, vector, k)
+    ]
 
 
-def hybrid_search(con: sqlite3.Connection, query: str, k: int = K, *,
-                  depth: int = DEPTH,
-                  encoder: Callable[[str], Sequence[float]] | None = None,
-                  reranker: rerank.Reranker | None = None,
-                  per_document: int | None = PER_DOCUMENT,
-                  min_score: float | None = MIN_RERANK_SCORE
-                  ) -> list[tuple[str, int, int]]:
+def hybrid_search(
+    con: sqlite3.Connection,
+    query: str,
+    k: int = K,
+    *,
+    depth: int = DEPTH,
+    encoder: Callable[[str], Sequence[float]] | None = None,
+    reranker: rerank.Reranker | None = None,
+    per_document: int | None = PER_DOCUMENT,
+    min_score: float | None = MIN_RERANK_SCORE,
+) -> list[tuple[str, int, int]]:
     """Hit-only path that resolves the pin and uses the RRF fallback."""
-    return [(doc_path, line_start, line_end)
-            for doc_path, line_start, line_end, _
-            in hybrid_search_ranked(con, query, k, depth=depth, encoder=encoder,
-                                    reranker=reranker, per_document=per_document,
-                                    min_score=min_score)]
+    return [
+        (doc_path, line_start, line_end)
+        for doc_path, line_start, line_end, _ in hybrid_search_ranked(
+            con,
+            query,
+            k,
+            depth=depth,
+            encoder=encoder,
+            reranker=reranker,
+            per_document=per_document,
+            min_score=min_score,
+        )
+    ]
 
 
-def hybrid_search_ranked(con: sqlite3.Connection, query: str, k: int = K, *,
-                         depth: int = DEPTH,
-                         encoder: Callable[[str], Sequence[float]] | None = None,
-                         reranker: rerank.Reranker | None = None,
-                         per_document: int | None = PER_DOCUMENT,
-                         min_score: float | None = MIN_RERANK_SCORE
-                         ) -> list[tuple[str, int, int, float | None]]:
+def hybrid_search_ranked(
+    con: sqlite3.Connection,
+    query: str,
+    k: int = K,
+    *,
+    depth: int = DEPTH,
+    encoder: Callable[[str], Sequence[float]] | None = None,
+    reranker: rerank.Reranker | None = None,
+    per_document: int | None = PER_DOCUMENT,
+    min_score: float | None = MIN_RERANK_SCORE,
+) -> list[tuple[str, int, int, float | None]]:
     """Hybrid path with the rerank score kept for the tool's confidence label.
 
     The pinned switch is resolved here, not in the harness. A candidate that
@@ -330,21 +386,33 @@ def hybrid_search_ranked(con: sqlite3.Connection, query: str, k: int = K, *,
     if reranker is None:
         reranker = rerank.pinned_reranker()
     if reranker is not None:
-        RETRIEVAL_STATS["rerank_calls"] = int(
-            RETRIEVAL_STATS["rerank_calls"]) + 1
+        RETRIEVAL_STATS["rerank_calls"] = int(RETRIEVAL_STATS["rerank_calls"]) + 1
     vector = (encoder or _query_encoder())(query)
-    return [(hit[1], hit[2], hit[3], score)
-            for hit, score
-            in hybrid_ranked(con, query, vector, k, depth, reranker=reranker,
-                             per_document=per_document, min_score=min_score,
-                             fallback_on_error=True)]
+    return [
+        (hit[1], hit[2], hit[3], score)
+        for hit, score in hybrid_ranked(
+            con,
+            query,
+            vector,
+            k,
+            depth,
+            reranker=reranker,
+            per_document=per_document,
+            min_score=min_score,
+            fallback_on_error=True,
+        )
+    ]
 
 
-def search(con: sqlite3.Connection, query: str, k: int = K) -> list[tuple[str, int, int]]:
+def search(
+    con: sqlite3.Connection, query: str, k: int = K
+) -> list[tuple[str, int, int]]:
     """BM25-only ``[(doc_path, line_start, line_end)]``, best first.
 
     Kept as the ablation baseline and as the fallback for tests that do not
     install the embedder.
     """
-    return [(doc_path, line_start, line_end)
-            for _, doc_path, line_start, line_end in bm25_chunks(con, query, k)]
+    return [
+        (doc_path, line_start, line_end)
+        for _, doc_path, line_start, line_end in bm25_chunks(con, query, k)
+    ]

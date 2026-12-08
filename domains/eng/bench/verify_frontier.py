@@ -113,11 +113,19 @@ def grade_one(froot: Path, fr: dict, candidate: Path, timeout: int) -> dict:
     task_dir = froot / "benchmarks" / rel
     env_name = fr.get("env_name") or "frontier-eval-driver"
     py = venv_python(froot, env_name)
-    v = {"task": rel, "env_name": env_name,
-         "combined_score": None, "valid": None, "status": "ok", "error": None}
+    v = {
+        "task": rel,
+        "env_name": env_name,
+        "combined_score": None,
+        "valid": None,
+        "status": "ok",
+        "error": None,
+    }
     if not py.is_file():
-        v.update(status="ERR_NO_VENV",
-                 error=f"family venv not built: {py} (run setup_v1_task_envs.sh)")
+        v.update(
+            status="ERR_NO_VENV",
+            error=f"family venv not built: {py} (run setup_v1_task_envs.sh)",
+        )
         return v
 
     with tempfile.TemporaryDirectory(prefix="fr_grade_") as tmp:
@@ -145,16 +153,24 @@ def grade_one(froot: Path, fr: dict, candidate: Path, timeout: int) -> dict:
         # {repo_root} points at SHARED evaluator code outside the task dir (a
         # whole domain's tasks often share one evaluate_unified.py), so it must
         # resolve to the real checkout, not to our throwaway copy.
-        cmd = (cmd_tmpl.replace("{python}", str(py))
-                       .replace("{repo_root}", str(froot))
-                       .replace("{benchmark}", str(work))
-                       .replace("{candidate}", str(dest)))
+        cmd = (
+            cmd_tmpl.replace("{python}", str(py))
+            .replace("{repo_root}", str(froot))
+            .replace("{benchmark}", str(work))
+            .replace("{candidate}", str(dest))
+        )
         cwd_rel = fr.get("eval_cwd") or "."
         cwd = (work / cwd_rel).resolve()
         try:
-            r = subprocess.run(cmd, shell=True, cwd=str(cwd), capture_output=True,
-                               text=True, timeout=timeout,
-                               env={**os.environ, "PYTHONNOUSERSITE": "1"})
+            r = subprocess.run(
+                cmd,
+                shell=True,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env={**os.environ, "PYTHONNOUSERSITE": "1"},
+            )
         except subprocess.TimeoutExpired:
             v.update(status="ERR_TIMEOUT", error=f"verifier exceeded {timeout}s")
             v["wall_s"] = round(time.time() - t0, 1)
@@ -170,8 +186,11 @@ def grade_one(froot: Path, fr: dict, candidate: Path, timeout: int) -> dict:
                 m = cand
                 break
         if m is None:
-            v.update(status="ERR_NO_METRICS",
-                     error=(r.stderr or r.stdout)[-500:], returncode=r.returncode)
+            v.update(
+                status="ERR_NO_METRICS",
+                error=(r.stderr or r.stdout)[-500:],
+                returncode=r.returncode,
+            )
             v["wall_s"] = round(time.time() - t0, 1)
             return v
         try:
@@ -181,10 +200,12 @@ def grade_one(froot: Path, fr: dict, candidate: Path, timeout: int) -> dict:
             v["wall_s"] = round(time.time() - t0, 1)
             return v
 
-    v.update(combined_score=metrics.get("combined_score"),
-             valid=metrics.get("valid"),
-             metrics={k: metrics[k] for k in list(metrics)[:20]},
-             returncode=r.returncode)
+    v.update(
+        combined_score=metrics.get("combined_score"),
+        valid=metrics.get("valid"),
+        metrics={k: metrics[k] for k in list(metrics)[:20]},
+        returncode=r.returncode,
+    )
     v["wall_s"] = round(time.time() - t0, 1)
     return v
 
@@ -192,10 +213,16 @@ def grade_one(froot: Path, fr: dict, candidate: Path, timeout: int) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--frontier-root", required=True)
-    ap.add_argument("--manifest", default=os.environ.get("FRONTIER_MANIFEST", "data/frontier_manifest.json"),
-                    help="output of scripts/frontier_eng/frontier_to_apex.py")
-    ap.add_argument("--job", default="", help="grade a job's payloads; omit to "
-                                              "replay each task's shipped baseline")
+    ap.add_argument(
+        "--manifest",
+        default=os.environ.get("FRONTIER_MANIFEST", "data/frontier_manifest.json"),
+        help="output of scripts/frontier_eng/frontier_to_apex.py",
+    )
+    ap.add_argument(
+        "--job",
+        default="",
+        help="grade a job's payloads; omit to replay each task's shipped baseline",
+    )
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--tasks", default="", help="comma-separated subset")
@@ -206,10 +233,13 @@ def main():
     tasks = load_manifest(Path(a.manifest))
     if a.tasks:
         want = {t.strip() for t in a.tasks.split(",") if t.strip()}
-        tasks = {k: v for k, v in tasks.items()
-                 if k in want or k.split("__")[-1] in want}
-    print(f"[fverify] {len(tasks)} tasks (EngDesign domain excluded), "
-          f"root={froot}", flush=True)
+        tasks = {
+            k: v for k, v in tasks.items() if k in want or k.split("__")[-1] in want
+        }
+    print(
+        f"[fverify] {len(tasks)} tasks (EngDesign domain excluded), root={froot}",
+        flush=True,
+    )
 
     def work(item):
         key, td = item
@@ -223,18 +253,24 @@ def main():
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
         for v in ex.map(work, sorted(tasks.items())):
             rows.append(v)
-            print(f"  {v['task']:52s} score={str(v['combined_score']):>12s} "
-                  f"valid={str(v['valid']):>5s} {v['status']}"
-                  + (f" :: {str(v['error'])[:70]}" if v["error"] else ""),
-                  flush=True)
+            print(
+                f"  {v['task']:52s} score={str(v['combined_score']):>12s} "
+                f"valid={str(v['valid']):>5s} {v['status']}"
+                + (f" :: {str(v['error'])[:70]}" if v["error"] else ""),
+                flush=True,
+            )
 
     scored = [r for r in rows if r["combined_score"] is not None]
     novenv = [r for r in rows if r["status"] == "ERR_NO_VENV"]
-    print(f"\n[fverify] produced a score: {len(scored)}/{len(rows)} | "
-          f"missing family venv: {len(novenv)} | "
-          f"other failures: {len(rows) - len(scored) - len(novenv)}")
-    print("[fverify] scores are per-task NATIVE UNITS -- do not average them; "
-          "compare within a task against a fixed reference.")
+    print(
+        f"\n[fverify] produced a score: {len(scored)}/{len(rows)} | "
+        f"missing family venv: {len(novenv)} | "
+        f"other failures: {len(rows) - len(scored) - len(novenv)}"
+    )
+    print(
+        "[fverify] scores are per-task NATIVE UNITS -- do not average them; "
+        "compare within a task against a fixed reference."
+    )
     if a.out:
         Path(a.out).write_text(json.dumps(rows, indent=1, default=str))
         print(f"[fverify] wrote {a.out}")
