@@ -42,8 +42,8 @@ def _context(tmp_path: Path, rows: int = 10) -> tools.Context:
     for index in range(1, rows + 1):
         con.execute(
             "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
-            " line_end, heading_path, text, cjk, sheet, row, row_end)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
+            " line_end, heading_path, text, cjk, numbers, sheet, row, row_end)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
             (
                 index,
                 "Test Domain",
@@ -52,6 +52,7 @@ def _context(tmp_path: Path, rows: int = 10) -> tools.Context:
                 index,
                 f"Heading {index}",
                 f"snippet {index}",
+                "",
                 "",
             ),
         )
@@ -254,8 +255,8 @@ def test_search_docs_cites_sheet_and_row(tmp_path, monkeypatch):
     try:
         con.executemany(
             "INSERT INTO chunks (chunk_id, domain, doc_path, line_start,"
-            " line_end, heading_path, text, cjk, sheet, row, row_end)"
-            " VALUES (?, 'Test Domain', ?, ?, ?, ?, ?, '', ?, ?, ?)",
+            " line_end, heading_path, text, cjk, numbers, sheet, row, row_end)"
+            " VALUES (?, 'Test Domain', ?, ?, ?, ?, ?, '', '', ?, ?, ?)",
             [
                 (
                     1,

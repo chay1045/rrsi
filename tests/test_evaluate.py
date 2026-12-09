@@ -52,7 +52,7 @@ def test_evaluate_uses_the_shared_query_builder():
 
 def test_match_expression_drops_glue_and_quotes_terms():
     expression = evaluate.match_expression("What is the total of 4.2 percent?")
-    assert expression == '"total" OR "4" OR "2" OR "percent"'
+    assert expression == '"total" OR "4.2" OR "percent"'
 
 
 def test_page_spans_run_until_the_next_marker():
@@ -404,7 +404,7 @@ def _search_db(path, hits):
     con.executescript(search.build.SCHEMA)
     con.executemany(
         "INSERT INTO chunks (chunk_id, domain, doc_path, line_start, line_end,"
-        " heading_path, text, cjk) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        " heading_path, text, cjk, numbers) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 hit[0],
@@ -414,6 +414,7 @@ def _search_db(path, hits):
                 hit[3],
                 f"Heading {hit[0]}",
                 f"text {hit[0]}",
+                "",
                 "",
             )
             for hit in hits
