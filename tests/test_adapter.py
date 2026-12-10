@@ -8,7 +8,9 @@ gold-redacted task stage, the leakage denylist and every component family.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -185,6 +187,13 @@ def test_run_retries_only_unanswered_trials(tmp_path, corpus, monkeypatch):
         called.append((task_id, trial))
         return "ok"
 
+    @contextmanager
+    def fake_sandbox(job, log_path):
+        yield SimpleNamespace(
+            network="rrsi-agora-test", proxy_url="http://172.31.0.1:40000"
+        )
+
+    monkeypatch.setattr(ADAPTER, "_sandbox", fake_sandbox)
     monkeypatch.setattr(DOMAIN, "_episode", episode)
 
     DOMAIN.run(root, tmp_path / "runs", "j", ["Finance & Economics/q_0001"], 2)
@@ -271,12 +280,275 @@ def test_rerank_pin_is_outside_the_harness(monkeypatch):
     assert not any(arg.startswith("AGORA_RERANK=") for arg in ADAPTER._env_args())
 
 
-def test_env_args_forward_the_reranker_endpoint(monkeypatch):
+def test_env_args_never_forward_policy_credentials(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "host-secret-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9000/v1")
     monkeypatch.setenv("AGORA_RERANK_URL", "http://127.0.0.1:9001/score")
     monkeypatch.setenv("AGORA_RERANK_MODEL", "Qwen3-Reranker-0.6B")
     args = ADAPTER._env_args()
-    assert "AGORA_RERANK_URL=http://127.0.0.1:9001/score" in args
+    assert not any("OPENAI_API_KEY" in arg for arg in args)
+    assert not any("OPENAI_BASE_URL" in arg for arg in args)
+    assert not any("AGORA_RERANK_URL" in arg for arg in args)
     assert "AGORA_RERANK_MODEL=Qwen3-Reranker-0.6B" in args
+
+
+def test_episode_command_uses_the_bridge_and_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "host-secret-key")
+    sandbox = SimpleNamespace(
+        network="rrsi-agora-abc123", proxy_url="http://172.31.0.1:41000"
+    )
+    task = SimpleNamespace(domain="Finance & Economics")
+
+    command = ADAPTER._episode_command(
+        tmp_path,
+        "Finance & Economics/q_0001",
+        0,
+        tmp_path / "out",
+        task,
+        tmp_path / "documents",
+        tmp_path / "finance-economics.sqlite",
+        tmp_path / "tasks" / "Finance & Economics.jsonl",
+        "rrsi-agora-container1",
+        sandbox,
+        "episode-token",
+    )
+
+    assert command[command.index("--network") + 1] == "rrsi-agora-abc123"
+    assert command[command.index("--name") + 1] == "rrsi-agora-container1"
+    assert "host" not in command
+    assert "OPENAI_BASE_URL=http://172.31.0.1:41000/v1" in command
+    assert "OPENAI_API_KEY=episode-token" in command
+    assert "AGORA_RERANK_URL=http://172.31.0.1:41000/rerank" in command
+    assert "host-secret-key" not in " ".join(command)
+
+
+def test_sandbox_fails_closed_when_the_network_cannot_start(tmp_path, monkeypatch):
+    def fail(log_path):
+        raise RuntimeError("cannot create the sandbox network")
+
+    monkeypatch.setattr(ADAPTER, "_create_network", fail)
+
+    with pytest.raises(RuntimeError, match="cannot create the sandbox network"):
+        with ADAPTER._sandbox("j", tmp_path / "run.log"):
+            pytest.fail("the sandbox must not yield")
+
+
+def test_sandbox_removes_the_network_when_the_proxy_fails(tmp_path, monkeypatch):
+    removed = []
+
+    def fail_start(self):
+        raise RuntimeError("bind failed")
+
+    monkeypatch.setattr(
+        ADAPTER, "_create_network", lambda log_path: ("rrsi-agora-test", "172.31.0.1")
+    )
+    monkeypatch.setattr(
+        ADAPTER, "_remove_network", lambda name, log_path: removed.append(name)
+    )
+    monkeypatch.setattr(ADAPTER.PolicyProxy, "start", fail_start)
+
+    with pytest.raises(RuntimeError, match="bind failed"):
+        with ADAPTER._sandbox("j", tmp_path / "run.log"):
+            pytest.fail("the sandbox must not yield")
+
+    assert removed == ["rrsi-agora-test"]
+
+
+def _fake_episode_args(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    return (
+        tmp_path,
+        "Finance & Economics/q_0001",
+        0,
+        out,
+        SimpleNamespace(domain="Finance & Economics"),
+        tmp_path / "documents",
+        tmp_path / "finance-economics.sqlite",
+        tmp_path / "tasks" / "Finance & Economics.jsonl",
+    )
+
+
+class _RecordingProxy:
+    def __init__(self):
+        self.revoked = []
+        self.token = "episode-token"
+
+    def issue_token(self):
+        return self.token
+
+    def revoke(self, token):
+        self.revoked.append(token)
+
+
+def _recording_sandbox():
+    return SimpleNamespace(
+        network="rrsi-agora-test",
+        proxy=_RecordingProxy(),
+        proxy_url="http://172.31.0.1:40000",
+    )
+
+
+def test_episode_revokes_the_token_on_success(tmp_path, monkeypatch):
+    sandbox = _recording_sandbox()
+    args = _fake_episode_args(tmp_path)
+
+    class Process:
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(ADAPTER, "_episode_command", lambda *a, **k: ["true"])
+    monkeypatch.setattr(ADAPTER.subprocess, "Popen", lambda *a, **k: Process())
+
+    status = DOMAIN._episode(*args, sandbox)
+
+    assert status.startswith("unanswered")
+    assert sandbox.proxy.revoked == ["episode-token"]
+
+
+def test_episode_revokes_the_token_when_popen_fails(tmp_path, monkeypatch):
+    sandbox = _recording_sandbox()
+    args = _fake_episode_args(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise OSError("popen failed")
+
+    monkeypatch.setattr(ADAPTER, "_episode_command", lambda *a, **k: ["true"])
+    monkeypatch.setattr(ADAPTER.subprocess, "Popen", fail)
+
+    with pytest.raises(OSError, match="popen failed"):
+        DOMAIN._episode(*args, sandbox)
+
+    assert sandbox.proxy.revoked == ["episode-token"]
+
+
+def test_episode_revokes_the_token_on_timeout(tmp_path, monkeypatch):
+    sandbox = _recording_sandbox()
+    args = _fake_episode_args(tmp_path)
+    waits = []
+
+    class Process:
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise subprocess.TimeoutExpired("cmd", timeout)
+            return -9
+
+    monkeypatch.setattr(ADAPTER, "_episode_command", lambda *a, **k: ["true"])
+    monkeypatch.setattr(ADAPTER.subprocess, "Popen", lambda *a, **k: Process())
+    monkeypatch.setattr(
+        ADAPTER.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0)
+    )
+
+    status = DOMAIN._episode(*args, sandbox)
+
+    assert status.startswith("exit -9")
+    assert sandbox.proxy.revoked == ["episode-token"]
+
+
+def test_sandbox_cleans_up_when_the_body_raises(tmp_path, monkeypatch):
+    removed = []
+    monkeypatch.setattr(
+        ADAPTER, "_create_network", lambda log_path: ("rrsi-agora-test", "127.0.0.1")
+    )
+    monkeypatch.setattr(
+        ADAPTER, "_remove_network", lambda name, log_path: removed.append(name)
+    )
+
+    with pytest.raises(RuntimeError, match="body"):
+        with ADAPTER._sandbox("j", tmp_path / "run.log") as sandbox:
+            assert sandbox.proxy.port > 0
+            raise RuntimeError("body")
+
+    assert removed == ["rrsi-agora-test"]
+    assert sandbox.proxy._server is None
+    assert sandbox.proxy._thread is None
+
+
+def test_sandbox_cleans_up_when_logging_fails(tmp_path, monkeypatch):
+    removed = []
+    instances = []
+    monkeypatch.setattr(
+        ADAPTER, "_create_network", lambda log_path: ("rrsi-agora-test", "127.0.0.1")
+    )
+    monkeypatch.setattr(
+        ADAPTER, "_remove_network", lambda name, log_path: removed.append(name)
+    )
+
+    class FakeProxy:
+        def __init__(self, *args, **kwargs):
+            self.stopped = False
+            instances.append(self)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            self.stopped = True
+
+        @property
+        def url(self):
+            return "http://172.31.0.1:40000"
+
+    def fail_log(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ADAPTER, "PolicyProxy", FakeProxy)
+    monkeypatch.setattr(ADAPTER, "_log", fail_log)
+
+    with pytest.raises(OSError, match="disk full"):
+        with ADAPTER._sandbox("j", tmp_path / "run.log"):
+            pytest.fail("the sandbox must not yield")
+
+    assert removed == ["rrsi-agora-test"]
+    assert instances and instances[0].stopped
+
+
+def test_run_creates_one_sandbox_per_job(tmp_path, corpus, monkeypatch):
+    root = tmp_path / "root"
+    (root / "domains" / "agora" / "harness").mkdir(parents=True)
+    data = tmp_path / "data"
+    (data / "documents" / "Finance & Economics").mkdir(parents=True)
+    index = tmp_path / "index"
+    index.mkdir()
+    (index / "finance-economics.sqlite").write_bytes(b"")
+    embedder = tmp_path / "embedder"
+    embedder.mkdir()
+
+    monkeypatch.setattr(ADAPTER, "DATA_DIR", data)
+    monkeypatch.setattr(ADAPTER, "INDEX_DIR", index)
+    monkeypatch.setattr(ADAPTER, "EMBEDDER_DIR", embedder)
+    monkeypatch.setattr(ADAPTER, "_require_image", lambda image: "sha256:x")
+
+    sandboxes = []
+
+    @contextmanager
+    def fake_sandbox(job, log_path):
+        sandbox = SimpleNamespace(
+            network="rrsi-agora-test", proxy_url="http://172.31.0.1:40000"
+        )
+        sandboxes.append(sandbox)
+        yield sandbox
+
+    seen = []
+
+    def episode(root, task_id, trial, *args):
+        seen.append(args[-1])
+        return "ok"
+
+    monkeypatch.setattr(ADAPTER, "_sandbox", fake_sandbox)
+    monkeypatch.setattr(DOMAIN, "_episode", episode)
+
+    DOMAIN.run(
+        root,
+        tmp_path / "runs",
+        "j",
+        ["Finance & Economics/q_0001", "Finance & Economics/q_0002"],
+        1,
+    )
+
+    assert len(sandboxes) == 1
+    assert seen == [sandboxes[0], sandboxes[0]]
 
 
 def test_env_args_forward_the_policy_budget(monkeypatch):
