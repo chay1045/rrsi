@@ -16,7 +16,9 @@ and exits non-zero.
 Env: ``AGORA_DATA``, ``AGORA_INDEX``, ``AGORA_EMBEDDER``, ``AGORA_DOMAIN``,
 ``AGORA_MODEL``, ``OPENAI_BASE_URL``, ``OPENAI_API_KEY``, ``AGORA_RERANK``
 (the adapter's per-run pin), ``AGORA_REQUEST_RETRIES``,
-``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``.
+``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``. The adapter points
+``OPENAI_BASE_URL`` at its policy proxy, so ``OPENAI_API_KEY`` is the
+per-episode proxy token, never the host policy key.
 """
 
 from __future__ import annotations
@@ -271,7 +273,8 @@ def _client():
         api_key=key,
         max_retries=0,
     )
-    # Keep the policy key out of the environment inherited by the python tool.
+    # The episode token is not the host policy key; drop it and the RRSI key
+    # from the environment inherited by the python tool.
     os.environ.pop("OPENAI_API_KEY", None)
     os.environ.pop("RRSI_API_KEY", None)
 

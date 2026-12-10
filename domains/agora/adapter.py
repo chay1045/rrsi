@@ -38,10 +38,20 @@ The split, the scorer and the adapter are not mounted, so the agent cannot
 read the evolve/heldout lists or the normalizer at runtime.
 
 The container is non-root, read-only, without capabilities, with a tmpfs
-``/tmp``. ``--network host`` is required because the policy endpoint runs on
-the host loopback; the harness has no network tool, and guards reject network
-imports and URLs in harness code. This is a filesystem and process sandbox,
-not a network sandbox; see ``docs/sandbox.md`` in the umbrella repository.
+``/tmp``. It runs on a unique internal Docker bridge created for the job, so it
+has no route to the host loopback or the internet. The adapter process starts
+one ``PolicyProxy`` on that bridge gateway; the episode reaches only three
+bounded routes:
+
+* ``POST /v1/*`` with a per-episode bearer token, forwarded to the host policy
+  endpoint with the host key injected;
+* ``POST /tokenize``, forwarded to the policy root;
+* ``POST /rerank``, forwarded to the host reranker upstream.
+
+The host policy key never enters the container. The episode receives the proxy
+URLs and a random token that is revoked when the episode ends. A network,
+gateway or proxy start failure raises; there is no host-network fallback. See
+``docs/sandbox.md`` in the umbrella repository.
 
 The reranker pin is ``rrsi.json["rerank"]``. The adapter passes it as
 ``AGORA_RERANK`` in every episode, so the evolved harness cannot change it. A
@@ -51,6 +61,7 @@ fallback.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -60,6 +71,8 @@ import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -72,12 +85,15 @@ import briefs  # noqa: E402
 import score as agora_score  # noqa: E402
 import split as agora_split  # noqa: E402
 import tasks as agora_tasks  # noqa: E402
+from proxy import PolicyProxy  # noqa: E402
 
 CFG = json.loads((HERE / "rrsi.json").read_text())
 # Per-run pin outside the evolved harness. The adapter always passes it into the
 # container, so a host environment variable cannot flip it.
 RERANK = bool(CFG["rerank"])
 RERANK_ENV = f"AGORA_RERANK={'1' if RERANK else '0'}"
+POLICY_DEFAULT_URL = "http://127.0.0.1:8000/v1"
+RERANK_DEFAULT_URL = "http://127.0.0.1:8001/score"
 DATA_DIR = Path(os.environ.get("AGORA_DATA", Path.home() / "work" / "agora-data"))
 INDEX_DIR = Path(
     os.environ.get("AGORA_INDEX")
@@ -165,6 +181,23 @@ def _task_timeout() -> int:
 
 
 TASK_TIMEOUT_S = _task_timeout()
+
+
+def _proxy_timeout() -> float:
+    """Upstream budget: the per-request policy timeout plus 60 s."""
+    raw = os.environ.get("AGORA_REQUEST_TIMEOUT_S")
+    try:
+        base = float(raw) if raw is not None else 600.0
+    except ValueError:
+        base = 600.0
+    return base + 60.0
+
+
+@dataclass(frozen=True)
+class Sandbox:
+    network: str
+    proxy: PolicyProxy
+    proxy_url: str
 
 
 def _name(task_id: str) -> str:
@@ -306,12 +339,11 @@ def _require_image(image: str) -> str:
 
 def _env_args() -> list[str]:
     """Only the variables the episode needs. Never forward the host env."""
+    # The episode injects the proxy URL and a per-episode token; the host policy
+    # key never enters the container.
     names = (
         "AGORA_MODEL",
-        "OPENAI_BASE_URL",
-        "OPENAI_API_KEY",
         "AGORA_LIVE",
-        "AGORA_RERANK_URL",
         "AGORA_RERANK_MODEL",
         "AGORA_TEMPERATURE",
         "AGORA_CONTEXT_WINDOW",
@@ -327,6 +359,213 @@ def _env_args() -> list[str]:
         if value:
             args += ["--env", f"{name}={value}"]
     return args
+
+
+def _create_network(log_path: Path) -> tuple[str, str]:
+    """Create one internal bridge for the job and return its name and gateway."""
+    name = f"rrsi-agora-{uuid.uuid4().hex[:12]}"
+    try:
+        created = subprocess.run(
+            [
+                "docker",
+                "network",
+                "create",
+                "--internal",
+                "--label",
+                "rrsi.domain=agora",
+                name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired as exc:
+        _remove_network(name, log_path)
+        raise RuntimeError(
+            f"cannot create the sandbox network {name}: timeout"
+        ) from exc
+    if created.returncode != 0:
+        raise RuntimeError(
+            f"cannot create the sandbox network {name}: "
+            f"{(created.stderr or '').strip()[-300:]}"
+        )
+    try:
+        inspected = subprocess.run(
+            [
+                "docker",
+                "network",
+                "inspect",
+                "-f",
+                "{{(index .IPAM.Config 0).Gateway}}",
+                name,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        gateway = (inspected.stdout or "").strip()
+        if inspected.returncode != 0 or not gateway:
+            raise RuntimeError(
+                f"no gateway reported ({(inspected.stderr or '').strip()})"
+            )
+        address = ipaddress.IPv4Address(gateway)
+        if address.is_unspecified or not (address.is_private or address.is_loopback):
+            raise RuntimeError(f"gateway is not private: {gateway!r}")
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        _remove_network(name, log_path)
+        raise RuntimeError(f"cannot inspect the sandbox network {name}: {exc}") from exc
+    return name, gateway
+
+
+def _remove_network(name: str, log_path: Path) -> None:
+    try:
+        result = subprocess.run(
+            ["docker", "network", "rm", name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _log(log_path, f"cannot remove sandbox network {name}: {exc}")
+        return
+    if result.returncode != 0:
+        _log(
+            log_path,
+            f"cannot remove sandbox network {name}: "
+            f"{(result.stderr or '').strip()[-200:]}",
+        )
+
+
+@contextmanager
+def _sandbox(job: str, log_path: Path):
+    """One internal bridge and one proxy for the job; no fallback on failure."""
+    network, gateway = _create_network(log_path)
+    proxy = None
+    try:
+        proxy = PolicyProxy(
+            gateway,
+            os.environ.get("OPENAI_BASE_URL") or POLICY_DEFAULT_URL,
+            os.environ.get("AGORA_RERANK_URL") or RERANK_DEFAULT_URL,
+            os.environ.get("OPENAI_API_KEY") or "dummy",
+            _proxy_timeout(),
+        )
+        proxy.start()
+        _log(log_path, f"{job}: sandbox network {network} via {gateway}")
+    except Exception:
+        if proxy is not None:
+            proxy.stop()
+        _remove_network(network, log_path)
+        raise
+    try:
+        yield Sandbox(network=network, proxy=proxy, proxy_url=proxy.url)
+    finally:
+        proxy.stop()
+        _remove_network(network, log_path)
+
+
+def _episode_command(
+    root,
+    task_id,
+    trial,
+    out,
+    task,
+    docs,
+    index,
+    task_file,
+    name,
+    sandbox,
+    token,
+) -> list[str]:
+    image = CFG["sandbox_image"]
+    return [
+        "docker",
+        "run",
+        "--rm",
+        "--init",
+        "--pull",
+        "never",
+        "--name",
+        name,
+        "--read-only",
+        "--network",
+        sandbox.network,
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--memory",
+        str(CFG["container_memory"]),
+        "--cpus",
+        str(CFG["container_cpus"]),
+        "--pids-limit",
+        "512",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--tmpfs",
+        "/tmp:rw,size=2g,mode=1777",
+        "--volume",
+        f"{Path(root) / 'domains' / 'agora' / 'harness'}:/app/agora/harness:ro",
+        "--volume",
+        f"{Path(root) / 'domains' / 'agora' / 'index'}:/app/agora/index:ro",
+        "--volume",
+        f"{Path(root) / 'domains' / 'agora' / 'cli.py'}:/app/agora/cli.py:ro",
+        "--volume",
+        f"{Path(root) / 'domains' / 'agora' / 'tasks.py'}:/app/agora/tasks.py:ro",
+        "--volume",
+        f"{docs}:/data/documents/{task.domain}:ro",
+        "--volume",
+        f"{task_file}:/data/tasks/{task_file.name}:ro",
+        "--volume",
+        f"{index}:/index/{index.name}:ro",
+        "--volume",
+        f"{EMBEDDER_DIR.resolve()}:/models/embeddinggemma2:ro",
+        "--volume",
+        f"{Path(out)}:/out",
+        "--env",
+        "AGORA_DATA=/data",
+        "--env",
+        "AGORA_INDEX=/index",
+        "--env",
+        "AGORA_EMBEDDER=/models/embeddinggemma2",
+        "--env",
+        "HF_HUB_OFFLINE=1",
+        "--env",
+        "TRANSFORMERS_OFFLINE=1",
+        "--env",
+        "PYTHONUNBUFFERED=1",
+        "--env",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "--env",
+        "HOME=/tmp",
+        "--env",
+        "TMPDIR=/tmp",
+        "--env",
+        f"OPENAI_BASE_URL={sandbox.proxy_url}/v1",
+        "--env",
+        f"OPENAI_API_KEY={token}",
+        "--env",
+        f"AGORA_RERANK_URL={sandbox.proxy_url}/rerank",
+        *_env_args(),
+        "--env",
+        RERANK_ENV,
+        "--workdir",
+        "/app/agora",
+        image,
+        "python",
+        "/app/agora/cli.py",
+        "--task",
+        task_id,
+        "--out",
+        "/out",
+        "--trial",
+        str(trial),
+    ]
 
 
 class AgoraDomain(Domain):
@@ -491,7 +730,10 @@ class AgoraDomain(Domain):
             f"{log_prefix}{job}: {len(episodes)} episodes, "
             f"image {image}, concurrency {workers}",
         )
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with (
+            _sandbox(job, log_path) as sandbox,
+            ThreadPoolExecutor(max_workers=workers) as pool,
+        ):
             futures = {
                 pool.submit(
                     self._episode,
@@ -503,6 +745,7 @@ class AgoraDomain(Domain):
                     docs,
                     index,
                     task_file,
+                    sandbox,
                 ): (task_id, trial)
                 for task_id, trial, out, task, docs, index, task_file in episodes
             }
@@ -514,107 +757,50 @@ class AgoraDomain(Domain):
                     status = f"exception {type(exc).__name__}: {exc}"
                 _log(log_path, f"{log_prefix}{job}: {task_id} s{trial} {status}")
 
-    def _episode(self, root, task_id, trial, out, task, docs, index, task_file) -> str:
-        image = CFG["sandbox_image"]
+    def _episode(
+        self, root, task_id, trial, out, task, docs, index, task_file, sandbox
+    ) -> str:
+        token = sandbox.proxy.issue_token()
         name = f"rrsi-agora-{uuid.uuid4().hex[:12]}"
-        command = [
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--pull",
-            "never",
-            "--name",
-            name,
-            "--read-only",
-            "--network",
-            "host",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "--memory",
-            str(CFG["container_memory"]),
-            "--cpus",
-            str(CFG["container_cpus"]),
-            "--pids-limit",
-            "512",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--tmpfs",
-            "/tmp:rw,size=2g,mode=1777",
-            "--volume",
-            f"{Path(root) / 'domains' / 'agora' / 'harness'}:/app/agora/harness:ro",
-            "--volume",
-            f"{Path(root) / 'domains' / 'agora' / 'index'}:/app/agora/index:ro",
-            "--volume",
-            f"{Path(root) / 'domains' / 'agora' / 'cli.py'}:/app/agora/cli.py:ro",
-            "--volume",
-            f"{Path(root) / 'domains' / 'agora' / 'tasks.py'}:/app/agora/tasks.py:ro",
-            "--volume",
-            f"{docs}:/data/documents/{task.domain}:ro",
-            "--volume",
-            f"{task_file}:/data/tasks/{task_file.name}:ro",
-            "--volume",
-            f"{index}:/index/{index.name}:ro",
-            "--volume",
-            f"{EMBEDDER_DIR.resolve()}:/models/embeddinggemma2:ro",
-            "--volume",
-            f"{Path(out)}:/out",
-            "--env",
-            "AGORA_DATA=/data",
-            "--env",
-            "AGORA_INDEX=/index",
-            "--env",
-            "AGORA_EMBEDDER=/models/embeddinggemma2",
-            "--env",
-            "HF_HUB_OFFLINE=1",
-            "--env",
-            "TRANSFORMERS_OFFLINE=1",
-            "--env",
-            "PYTHONUNBUFFERED=1",
-            "--env",
-            "PYTHONDONTWRITEBYTECODE=1",
-            "--env",
-            "HOME=/tmp",
-            "--env",
-            "TMPDIR=/tmp",
-            *_env_args(),
-            "--env",
-            RERANK_ENV,
-            "--workdir",
-            "/app/agora",
-            image,
-            "python",
-            "/app/agora/cli.py",
-            "--task",
-            task_id,
-            "--out",
-            "/out",
-            "--trial",
-            str(trial),
-        ]
-        log_file = Path(out) / "run.log"
-        with open(log_file, "ab") as handle:
-            process = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT)
-            try:
-                code = process.wait(timeout=TASK_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                subprocess.run(
-                    ["docker", "rm", "-f", name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=60,
-                    check=False,
+        try:
+            command = _episode_command(
+                root,
+                task_id,
+                trial,
+                out,
+                task,
+                docs,
+                index,
+                task_file,
+                name,
+                sandbox,
+                token,
+            )
+            log_file = Path(out) / "run.log"
+            with open(log_file, "ab") as handle:
+                process = subprocess.Popen(
+                    command, stdout=handle, stderr=subprocess.STDOUT
                 )
-                process.wait(timeout=60)
-                code = -9
-        if code == 0:
-            trajectory = _read_json(Path(out) / "trajectory.json") or {}
-            if trajectory.get("answered") is True:
-                return "ok"
-            return f"unanswered ({trajectory.get('stop_reason') or 'no record'})"
-        return f"exit {code} (see {log_file.name})"
+                try:
+                    code = process.wait(timeout=TASK_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(
+                        ["docker", "rm", "-f", name],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=60,
+                        check=False,
+                    )
+                    process.wait(timeout=60)
+                    code = -9
+            if code == 0:
+                trajectory = _read_json(Path(out) / "trajectory.json") or {}
+                if trajectory.get("answered") is True:
+                    return "ok"
+                return f"unanswered ({trajectory.get('stop_reason') or 'no record'})"
+            return f"exit {code} (see {log_file.name})"
+        finally:
+            sandbox.proxy.revoke(token)
 
     def score(self, runs_dir, job, ids, k):
         runs_dir = Path(runs_dir).resolve()

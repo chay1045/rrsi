@@ -10,7 +10,7 @@ between checkpoints and does not matter to the top-k cut.
 
 Requests are batched at 32 pairs, as issue #15 asks. The endpoint is
 ``AGORA_RERANK_URL`` (default ``http://127.0.0.1:8001/score``); the sandbox
-reaches the host service through ``--network host``.
+reaches the host service through the adapter proxy's ``/rerank`` route.
 
 The reranker is a quality-only stage. A dead or slow service must not stop
 retrieval (issue #32), so a request has a short timeout, one retry and a
