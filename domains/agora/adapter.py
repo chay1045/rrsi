@@ -352,6 +352,7 @@ def _env_args() -> list[str]:
         "AGORA_REQUEST_RETRIES",
         "AGORA_REQUEST_TIMEOUT_S",
         "AGORA_SEED",
+        "AGORA_TIMING",
     )
     args: list[str] = []
     for name in names:
