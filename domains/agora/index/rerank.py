@@ -29,6 +29,8 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Protocol
 
+import timing
+
 DEFAULT_URL = "http://127.0.0.1:8001/score"
 DEFAULT_MODEL = "Qwen3-Reranker-0.6B"
 BATCH_SIZE = 32
@@ -130,6 +132,8 @@ class VllmReranker:
 
     def score(self, query: str, documents: Sequence[str]) -> list[float]:
         _BREAKER.check()
+        timed = timing.enabled()
+        started = time.monotonic() if timed else 0.0
         scores: list[float] = []
         try:
             for start in range(0, len(documents), self.batch_size):
@@ -146,6 +150,9 @@ class VllmReranker:
         except Exception as exc:
             _BREAKER.failure(exc)
             raise
+        finally:
+            if timed:
+                timing.add("rerank_s", time.monotonic() - started)
         _BREAKER.success()
         return scores
 
@@ -160,7 +167,10 @@ class VllmReranker:
         request = urllib.request.Request(
             self.url, data=body, headers={"Content-Type": "application/json"}
         )
+        timed = timing.enabled()
         for attempt in range(RETRIES + 1):
+            if timed:
+                timing.add("rerank_attempts", 1)
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     payload = json.load(response)

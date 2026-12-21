@@ -33,12 +33,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from array import array
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import build  # same directory: cjk_split and the sqlite-vec loader
 import rerank  # same directory: the /score client (stdlib only)
+import timing  # same directory: opt-in stage timers (stdlib only)
 
 K = 10
 DEPTH = 50  # candidates per ranker before fusion
@@ -96,11 +98,17 @@ def reset_retrieval_stats() -> None:
         }
     )
     rerank.reset_breaker()
+    timing.reset()
 
 
 def retrieval_stats() -> dict:
     """A copy of the counters for the trajectory and the run log."""
     return dict(RETRIEVAL_STATS)
+
+
+def timing_stats() -> dict[str, float]:
+    """A copy of the index stage timings for the trajectory."""
+    return timing.stats()
 
 
 def _record_fallback(exc: Exception) -> None:
@@ -374,24 +382,34 @@ def _rescue_merge(primary: Sequence[Hit], extra: Sequence[Hit], k: int) -> list[
 
 def bm25_chunks(con: sqlite3.Connection, query: str, k: int = K) -> list[Hit]:
     """Top-k BM25 chunks: bounded rare-term query, exact numbers, trigram rescue."""
-    ensure_v5(con)
-    terms, cjk = query_terms(query)
-    if not terms and not cjk:
-        return []
-    df = document_frequencies(con, [term.text for term in terms if term.number is None])
-    expression = bounded_expression(terms, cjk, df)
-    filters = numeric_filters(terms)
-    short = short_number_filters(terms)
-    rows = _fts_chunks(con, "chunks_fts", expression, k, filters) if expression else []
-    if rescue_terms(terms, df) or not rows:
-        trigram = trigram_expression(terms, df)
-        if trigram:
-            rows = _rescue_merge(rows, trigram_chunks(con, trigram, k, short), k)
-    if not rows and not short:
-        legacy = match_expression(query)
-        if legacy:
-            rows = _fts_chunks(con, "chunks_fts", legacy, k, [])
-    return rows
+    timed = timing.enabled()
+    started = time.monotonic() if timed else 0.0
+    try:
+        ensure_v5(con)
+        terms, cjk = query_terms(query)
+        if not terms and not cjk:
+            return []
+        df = document_frequencies(
+            con, [term.text for term in terms if term.number is None]
+        )
+        expression = bounded_expression(terms, cjk, df)
+        filters = numeric_filters(terms)
+        short = short_number_filters(terms)
+        rows = (
+            _fts_chunks(con, "chunks_fts", expression, k, filters) if expression else []
+        )
+        if rescue_terms(terms, df) or not rows:
+            trigram = trigram_expression(terms, df)
+            if trigram:
+                rows = _rescue_merge(rows, trigram_chunks(con, trigram, k, short), k)
+        if not rows and not short:
+            legacy = match_expression(query)
+            if legacy:
+                rows = _fts_chunks(con, "chunks_fts", legacy, k, [])
+        return rows
+    finally:
+        if timed:
+            timing.add("bm25_s", time.monotonic() - started)
 
 
 def _chunk_hits(con: sqlite3.Connection, chunk_ids: Sequence[int]) -> list[Hit]:
@@ -428,18 +446,24 @@ def dense_chunks(
     con: sqlite3.Connection, vector: Sequence[float], k: int = K
 ) -> list[Hit]:
     """Top-k cosine neighbours with ids, best first."""
-    from embed import DIMS
+    timed = timing.enabled()
+    started = time.monotonic() if timed else 0.0
+    try:
+        from embed import DIMS
 
-    if len(vector) != DIMS:
-        raise ValueError(f"query vector has {len(vector)} dims, expected {DIMS}")
-    build.load_vec(con)
-    packed = array("f", (float(value) for value in vector)).tobytes()
-    rows = con.execute(
-        "SELECT chunk_id, distance FROM chunk_vectors"
-        " WHERE embedding MATCH ? AND k = ? ORDER BY distance",
-        (packed, k),
-    ).fetchall()
-    return _chunk_hits(con, [row[0] for row in rows])
+        if len(vector) != DIMS:
+            raise ValueError(f"query vector has {len(vector)} dims, expected {DIMS}")
+        build.load_vec(con)
+        packed = array("f", (float(value) for value in vector)).tobytes()
+        rows = con.execute(
+            "SELECT chunk_id, distance FROM chunk_vectors"
+            " WHERE embedding MATCH ? AND k = ? ORDER BY distance",
+            (packed, k),
+        ).fetchall()
+        return _chunk_hits(con, [row[0] for row in rows])
+    finally:
+        if timed:
+            timing.add("dense_s", time.monotonic() - started)
 
 
 def reciprocal_rank_fusion(

@@ -18,6 +18,8 @@ embed = module_from_spec(spec)
 sys.modules[spec.name] = embed
 spec.loader.exec_module(embed)
 
+import timing  # noqa: E402  (index/ is on sys.path)
+
 
 def test_official_task_prefixes():
     assert embed.query_text("what is the margin?") == (
@@ -50,3 +52,35 @@ def test_check_vectors_rejects_wrong_dims_or_count():
         embed.check_vectors(np.zeros((1, embed.DIMS - 1), dtype=np.float32))
     with pytest.raises(ValueError, match="rows"):
         embed.check_vectors(np.zeros((1, embed.DIMS), dtype=np.float32), rows=2)
+
+
+def test_encode_query_times_model_load_separately_when_timing(monkeypatch):
+    timing.reset()
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    monkeypatch.setattr(embed, "_MODEL", None)
+    created = []
+
+    class FakeGemma:
+        def __init__(self):
+            created.append(1)
+
+        def encode_queries(self, texts):
+            return np.zeros((len(texts), embed.DIMS), dtype=np.float32)
+
+    monkeypatch.setattr(embed, "EmbeddingGemma", FakeGemma)
+    try:
+        first = embed.encode_query("alpha")
+        assert first.shape == (embed.DIMS,)
+        first_stats = timing.stats()
+        assert first_stats["embed_model_load_s"] >= 0.0
+        assert first_stats["embed_s"] >= 0.0
+
+        timing.reset()
+        embed.encode_query("beta")
+        second_stats = timing.stats()
+        assert "embed_model_load_s" not in second_stats
+        assert second_stats["embed_s"] >= 0.0
+        assert len(created) == 1
+    finally:
+        timing.reset()
+        embed._MODEL = None

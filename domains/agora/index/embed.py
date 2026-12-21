@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
+
+import timing
 
 DIMS = 768  # native EmbeddingGemma 2 width; MRL would allow 128/256/512
 QUERY_PREFIX = "task: question answering | query: "
@@ -193,6 +196,19 @@ _MODEL: EmbeddingGemma | None = None
 def encode_query(text: str) -> np.ndarray:
     """Encode one query, reusing the process-wide model in the sandbox."""
     global _MODEL
+    timed = timing.enabled()
+    if not timed:
+        if _MODEL is None:
+            _MODEL = EmbeddingGemma()
+        return _MODEL.encode_queries([text])[0]
     if _MODEL is None:
-        _MODEL = EmbeddingGemma()
-    return _MODEL.encode_queries([text])[0]
+        started = time.monotonic()
+        try:
+            _MODEL = EmbeddingGemma()
+        finally:
+            timing.add("embed_model_load_s", time.monotonic() - started)
+    started = time.monotonic()
+    try:
+        return _MODEL.encode_queries([text])[0]
+    finally:
+        timing.add("embed_s", time.monotonic() - started)
