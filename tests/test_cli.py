@@ -533,6 +533,31 @@ def _fake_endpoint(monkeypatch, completions):
     return openai
 
 
+def _stream_chunk(content=None, tool_calls=None, reasoning=None):
+    from types import SimpleNamespace
+
+    delta = SimpleNamespace(
+        content=content,
+        reasoning=reasoning,
+        tool_calls=tool_calls,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=None)],
+        usage=None,
+    )
+
+
+def _tool_delta(index, call_id=None, name=None, arguments=None, call_type=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        index=index,
+        id=call_id,
+        type=call_type,
+        function=SimpleNamespace(name=name, arguments=arguments),
+    )
+
+
 def test_client_maps_force_to_tool_choice(monkeypatch):
     requests = []
 
@@ -744,3 +769,441 @@ def test_summarizer_passes_the_effort_override(monkeypatch):
     assert requests[0]["extra_body"] == {
         "chat_template_kwargs": {"reasoning_effort": "none"}
     }
+
+
+def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):
+    from types import SimpleNamespace
+
+    requests = []
+    usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+    class Stream:
+        def __init__(self, chunks):
+            self._chunks = iter(chunks)
+            self.closed = False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._chunks)
+
+        def close(self):
+            self.closed = True
+
+    stream = Stream(
+        [
+            _stream_chunk(content="10.37 "),
+            _stream_chunk(content="pp"),
+            _stream_chunk(
+                tool_calls=[_tool_delta(0, "c1", "answer", '{"val', "function")]
+            ),
+            _stream_chunk(tool_calls=[_tool_delta(1, "c2", "grep", '{"pat')]),
+            _stream_chunk(
+                tool_calls=[
+                    _tool_delta(0, None, None, 'ue": "10.37 pp"}'),
+                    _tool_delta(1, None, None, 'tern": "m"}'),
+                ]
+            ),
+            SimpleNamespace(
+                choices=[],
+                usage=SimpleNamespace(model_dump=lambda: dict(usage)),
+            ),
+        ]
+    )
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            return stream
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    ticks = iter([0.0, 2.0, 5.0])
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+
+    reply = cli._client()(
+        [{"role": "user", "content": "q"}], cli.tools.SPECS, force="answer"
+    )
+
+    assert requests[0]["stream"] is True
+    assert requests[0]["stream_options"] == {"include_usage": True}
+    assert reply["content"] == "10.37 pp"
+    assert reply["tool_calls"] == [
+        {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "answer", "arguments": '{"value": "10.37 pp"}'},
+        },
+        {
+            "id": "c2",
+            "type": "function",
+            "function": {"name": "grep", "arguments": '{"pattern": "m"}'},
+        },
+    ]
+    assert reply["usage"] == usage
+    timing = reply["_timing"]
+    assert timing["wall_s"] == 5.0
+    assert timing["ttft_s"] == 2.0
+    assert 0 <= timing["ttft_s"] <= timing["wall_s"]
+    assert timing["decode_s"] == timing["wall_s"] - timing["ttft_s"]
+    assert timing["prompt_tokens"] == 12
+    assert timing["completion_tokens"] == 5
+    assert stream.closed is True
+
+
+def test_timing_retry_wall_includes_failed_attempt_and_backoff(monkeypatch):
+    from types import SimpleNamespace
+
+    class ServerError(Exception):
+        status_code = 500
+
+    class Stream:
+        def __init__(self, chunks):
+            self._chunks = iter(chunks)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._chunks)
+
+        def close(self):
+            pass
+
+    requests = []
+    usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            if len(requests) == 1:
+                raise ServerError("upstream failed")
+            return Stream(
+                [
+                    _stream_chunk(content="10.37 pp"),
+                    SimpleNamespace(
+                        choices=[],
+                        usage=SimpleNamespace(model_dump=lambda: dict(usage)),
+                    ),
+                ]
+            )
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(cli, "_SLEEP", lambda _: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    ticks = iter([0.0, 4.0, 6.0])
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+
+    client = cli._client()
+    reply = client([{"role": "user", "content": "q"}], cli.tools.SPECS)
+
+    assert len(requests) == 2
+    assert client.stats["retries"] == 1
+    timing = reply["_timing"]
+    assert timing["wall_s"] == 6.0
+    assert timing["ttft_s"] == 4.0
+    assert timing["decode_s"] == 2.0
+
+
+def test_timing_drops_rejected_stream_options(monkeypatch, capsys):
+    class Rejected(Exception):
+        pass
+
+    class Stream:
+        def __init__(self, chunks):
+            self._chunks = iter(chunks)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._chunks)
+
+        def close(self):
+            pass
+
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            if "stream_options" in kwargs:
+                raise Rejected("stream_options is not supported")
+            return Stream([_stream_chunk(content="10.37 pp")])
+
+    openai = _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(openai, "BadRequestError", Rejected)
+    monkeypatch.setattr(openai, "UnprocessableEntityError", Rejected)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+
+    client = cli._client()
+    reply = client([{"role": "user", "content": "q"}], cli.tools.SPECS, force="answer")
+
+    assert len(requests) == 2
+    assert requests[0]["stream"] is True
+    assert "stream_options" in requests[0]
+    assert requests[0]["tool_choice"]["function"]["name"] == "answer"
+    assert "stream_options" not in requests[1]
+    assert requests[1]["stream"] is True
+    assert requests[1]["tool_choice"]["function"]["name"] == "answer"
+    assert reply["content"] == "10.37 pp"
+    assert "rejected stream_options" in capsys.readouterr().err
+
+    second = client([{"role": "user", "content": "q"}], cli.tools.SPECS, force="answer")
+    assert second["content"] == "10.37 pp"
+    assert len(requests) == 3
+    assert "stream_options" not in requests[2]
+    assert requests[2]["tool_choice"]["function"]["name"] == "answer"
+
+
+def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    monkeypatch.setattr(cli.tools, "dispatch", lambda name, args, ctx: "ok")
+    replies = [
+        {
+            **call("grep", {"pattern": "margin"}),
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+                "total_tokens": 110,
+            },
+            "_timing": {
+                "wall_s": 1.0,
+                "ttft_s": 0.25,
+                "decode_s": 0.75,
+                "prompt_tokens": 100,
+                "completion_tokens": 10,
+            },
+        },
+        {
+            **call("answer", {"value": "10.37 pp"}, "c2"),
+            "usage": {
+                "prompt_tokens": 40,
+                "completion_tokens": 6,
+                "total_tokens": 46,
+            },
+            "_timing": {
+                "wall_s": 0.5,
+                "ttft_s": 0.1,
+                "decode_s": 0.4,
+                "prompt_tokens": 40,
+                "completion_tokens": 6,
+            },
+        },
+    ]
+    trajectory = cli.run_task(TASK, tmp_path, client=scripted(*replies), ctx=CTX)
+
+    timing = trajectory["timing"]
+    assert timing["enabled"] is True
+    assert timing["wall_time_s"] == trajectory["wall_time_s"]
+    assert timing["model"]["calls"] == 2
+    assert timing["model"]["prompt_tokens"] == 140
+    assert timing["model"]["completion_tokens"] == 16
+    assert timing["model"]["wall_s"] == pytest.approx(1.5)
+    assert timing["model"]["ttft_s"] == pytest.approx(0.35)
+    assert timing["model"]["decode_s"] == pytest.approx(1.15)
+    assert [entry["turn"] for entry in timing["model"]["calls_detail"]] == [1, 2]
+    assert timing["model"]["calls_detail"][0]["prompt_tokens"] == 100
+    assert timing["model"]["calls_detail"][1]["completion_tokens"] == 6
+    assert timing["tools"]["all"]["calls"] == timing["tools"]["grep"]["calls"] == 1
+    assert timing["tools"]["all"]["errors"] == timing["tools"]["grep"]["errors"] == 0
+    assert timing["tools"]["all"]["wall_s"] >= 0.0
+    assert timing["summary"] == {
+        "calls": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "wall_s": 0.0,
+    }
+    assert timing["retrieval"]["embed_model_load_s"] == 0.0
+    assert timing["retrieval"]["rerank_s"] == 0.0
+    assert timing["unaccounted_s"] == (
+        timing["wall_time_s"]
+        - (
+            timing["model"]["wall_s"]
+            + timing["summary"]["wall_s"]
+            + timing["tools"]["all"]["wall_s"]
+        )
+    )
+    for message in trajectory["messages"]:
+        assert "_timing" not in message
+        assert "usage" not in message
+
+
+def test_timing_off_keeps_non_streaming_request_and_no_timing_block(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("AGORA_TIMING", raising=False)
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            return _reply()
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+
+    reply = cli._client()([{"role": "user", "content": "q"}], cli.tools.SPECS)
+
+    assert "stream" not in requests[0]
+    assert "stream_options" not in requests[0]
+    assert "_timing" not in reply
+
+    trajectory = cli.run_task(
+        TASK,
+        tmp_path,
+        client=scripted({**call("answer", {"value": "10.37 pp"})}),
+        ctx=CTX,
+    )
+    assert "timing" not in trajectory
+
+
+def test_timing_records_tool_and_retrieval_stats(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    frozen = {
+        "embed_model_load_s": 0.5,
+        "embed_s": 1.0,
+        "bm25_s": 0.1,
+        "dense_s": 0.2,
+        "rerank_s": 0.3,
+        "rerank_attempts": 2,
+    }
+    monkeypatch.setattr(cli.tools.index_search, "timing_stats", lambda: dict(frozen))
+    fallbacks = {"count": 0}
+    monkeypatch.setattr(
+        cli.tools.index_search,
+        "retrieval_stats",
+        lambda: {
+            "rerank_fallbacks": fallbacks["count"],
+            "rerank_calls": 1,
+            "last_rerank_error": "reranker down" if fallbacks["count"] else None,
+        },
+    )
+
+    def dispatch(name, args, ctx):
+        if name == "grep":
+            fallbacks["count"] = 1
+            return "hit"
+        raise RuntimeError("tool failed")
+
+    monkeypatch.setattr(cli.tools, "dispatch", dispatch)
+    replies = [
+        call("grep", {"pattern": "margin"}),
+        call("python", {"code": "x"}, "c2"),
+        call("answer", {"value": "10.37 pp"}, "c3"),
+    ]
+    trajectory = cli.run_task(TASK, tmp_path, client=scripted(*replies), ctx=CTX)
+
+    timing = trajectory["timing"]
+    assert timing["tools"]["all"]["calls"] == 2
+    assert timing["tools"]["all"]["errors"] == 1
+    assert timing["tools"]["grep"]["calls"] == 1
+    assert timing["tools"]["grep"]["errors"] == 0
+    assert timing["tools"]["grep"]["wall_s"] >= 0.0
+    assert timing["tools"]["python"]["calls"] == 1
+    assert timing["tools"]["python"]["errors"] == 1
+    assert timing["retrieval"] == frozen
+    assert "warning: rerank fallback: reranker down" in capsys.readouterr().err
+    assert trajectory["status"] == "ok"
+
+
+def test_timing_summary_call_is_recorded(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    monkeypatch.setattr(cli.policy, "MAX_TURNS", 6)
+    monkeypatch.setattr(cli.policy, "FINAL_TURNS", 0)
+    monkeypatch.setattr(cli.policy, "CONTEXT_TOKENS", 3000)
+    monkeypatch.setattr(cli.policy, "KEEP_RECENT_TOKENS", 400)
+    monkeypatch.setattr(cli.policy, "CHARS_PER_TOKEN", 1.0)
+    monkeypatch.setattr(
+        cli.tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
+    monkeypatch.setattr(cli.tools, "dispatch", lambda name, args, ctx: "x" * 900)
+
+    def summarize(request):
+        return {
+            "content": "## Objective\n- q\n\n## Evidence\n- x",
+            "usage": {
+                "prompt_tokens": 40,
+                "completion_tokens": 4,
+                "total_tokens": 44,
+            },
+        }
+
+    replies = [
+        {
+            **call("grep", {"pattern": "m"}, f"c{i}"),
+            "usage": {"total_tokens": 13},
+            "_timing": {
+                "wall_s": 0.5,
+                "ttft_s": 0.2,
+                "decode_s": 0.3,
+                "prompt_tokens": 11,
+                "completion_tokens": 2,
+            },
+        }
+        for i in range(4)
+    ]
+    replies.append(
+        {
+            **call("answer", {"value": "10.37 pp"}, "c9"),
+            "usage": {"total_tokens": 13},
+            "_timing": {
+                "wall_s": 0.5,
+                "ttft_s": 0.2,
+                "decode_s": 0.3,
+                "prompt_tokens": 11,
+                "completion_tokens": 2,
+            },
+        }
+    )
+    trajectory = cli.run_task(
+        TASK,
+        tmp_path,
+        client=scripted(*replies),
+        ctx=CTX,
+        summarize=summarize,
+        notes=lambda: "notes evidence",
+    )
+
+    timing = trajectory["timing"]
+    compactions = len(trajectory["compactions"])
+    assert compactions >= 1
+    assert timing["summary"]["calls"] == compactions
+    assert timing["summary"]["prompt_tokens"] == 40 * compactions
+    assert timing["summary"]["completion_tokens"] == 4 * compactions
+    assert timing["summary"]["wall_s"] >= 0.0
+    assert timing["model"]["calls"] == trajectory["turns"] == 5
+    assert timing["model"]["prompt_tokens"] == 55
+    assert timing["model"]["completion_tokens"] == 10
+
+    error_client = scripted(
+        {**call("grep", {"pattern": "margin"}), "usage": {"total_tokens": 3}}
+    )
+    calls = []
+
+    def failing(messages, specs, force=None):
+        calls.append(messages)
+        if len(calls) > 1:
+            raise ConnectionError("endpoint down")
+        return error_client(messages, specs)
+
+    bad = tmp_path / "error"
+    failed = cli.run_task(TASK, bad, client=failing, ctx=CTX)
+    assert failed["status"] == "error"
+    assert failed["timing"]["enabled"] is True
+    assert failed["timing"]["model"]["calls"] == 2
+    assert failed["timing"]["model"]["calls_detail"][-1]["prompt_tokens"] == 0
+    assert failed["timing"]["model"]["calls_detail"][-1]["decode_s"] >= 0.0
+    on_disk = json.loads((bad / "trajectory.json").read_text())
+    assert on_disk["timing"]["enabled"] is True
