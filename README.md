@@ -50,7 +50,7 @@ components that stop helping are pruned.
 | Noise-adjusted floor, cost rule, within-band rule, argmax | `rrsi/selection.py` |
 | Novelty nu_t (structural component types never in a winning edit) | `rrsi/components.py: novelty` over K_str = client_tool, skill, memory, subagent |
 | Prune set B_t | `History.prune_set`, handed to the proposer with the accepted machinery to remove |
-| Noise band delta | fixed per instance in `rrsi.json` (0.017 / 0.004 / 0.020); `rrsi/calibrate.py` re-estimates it when `delta` is `null` (bootstrap over trials of the base evaluation, or repeated base evaluations) |
+| Noise band delta | fixed per instance in `rrsi.json` (0.017 / 0.004 / 0.020); `rrsi/calibrate.py` re-estimates it when `delta` is `null` (task-level cluster bootstrap of one base evaluation, or the observed between-run spread for repeated base evaluations) |
 | Non-compensatory domain criteria | `Domain.guards` (engineering: valid-rate drop, no-submission rise) |
 
 ---

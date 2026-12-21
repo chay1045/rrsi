@@ -38,7 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from rrsi.calibrate import calibrate  # noqa: E402
+from rrsi.calibrate import bootstrap_se, calibrate  # noqa: E402
 from rrsi.components import normalize, novelty  # noqa: E402
 from rrsi.config import RRSIConfig  # noqa: E402
 from rrsi.evaluate import EvalResult, TaskResult, aggregate  # noqa: E402
@@ -77,13 +77,145 @@ def test_estimator_and_weights():
 
 
 def test_calibration_bootstrap_and_repeats():
-    rng_rewards = {f"t{i}": [i % 2, (i + 1) % 2] for i in range(40)}
-    ev = _ev("base", rng_rewards, 2)
-    cal = calibrate([ev], z=2.0, reps=300)
-    assert cal["delta"] > 0 and cal["method"].startswith("bootstrap")
-    ev2 = _ev("base2", {f"t{i}": [1, 1 if i % 3 else 0] for i in range(40)}, 2)
-    cal2 = calibrate([ev, ev2], z=2.0, reps=100)
-    assert cal2["n_evals"] == 2 and cal2["delta"] >= 0
+    # Task-level variance must be non-zero for the cluster bootstrap.
+    rewards = {f"t{i}": [1, 1] if i < 14 else [0, 0] for i in range(40)}
+    ev = _ev("base", rewards, 2)
+    cal = calibrate([ev], z=2.0, reps=300, seed=11)
+    assert cal["method"] == "task-level cluster bootstrap of one base evaluation"
+    assert cal["n_evals"] == 1 and cal["delta"] > 0
+    assert cal["jobs"] == ["base"] and cal["reps"] == 300 and cal["seed"] == 11
+    assert cal["S_base"] == round(ev.S, 6)
+    ev_a = _ev("baseA", {f"t{i}": [1, 1] if i < 20 else [0, 0] for i in range(40)}, 2)
+    ev_b = _ev("baseB", {f"t{i}": [1, 1] if i < 24 else [0, 0] for i in range(40)}, 2)
+    cal2 = calibrate([ev_a, ev_b], z=2.0, reps=100)
+    assert cal2["n_evals"] == 2
+    assert cal2["S_per_eval"] == [ev_a.S, ev_b.S]
+    assert cal2["jobs"] == ["baseA", "baseB"]
+    assert abs(cal2["max_abs_diff"] - 0.1) < 1e-9
+    assert abs(cal2["sd_null_between"] - 0.1) < 1e-9
+    assert abs(cal2["delta"] - 0.2) < 1e-6
+    assert abs(cal2["sd_null"] - cal2["sd_null_between"]) < 1e-9
+    assert cal2["sd_null_bootstrap"] > 0
+
+
+def test_calibration_cluster_bootstrap_correlated_tasks():
+    n = 40
+    rewards = {f"t{i}": [1.0, 1.0] if i < n // 2 else [0.0, 0.0] for i in range(n)}
+    ev = _ev("base", rewards, 2)
+    se = bootstrap_se(ev, reps=2000, seed=7)
+    expected = math.sqrt(0.25 / n)
+    assert abs(se - expected) < 0.01
+    assert se > math.sqrt(0.25 / (n * 2))  # wider than i.i.d. trials
+    cal = calibrate([ev], z=2.0, reps=2000, seed=7)
+    assert abs(cal["se_bootstrap"] - se) < 1e-6
+    assert abs(cal["sd_null_bootstrap"] - math.sqrt(2) * se) < 1e-5
+    assert abs(cal["delta"] - 2.0 * math.sqrt(2) * se) < 1e-5
+    assert abs(cal["delta"] - 2.0 * math.sqrt(2) * expected) < 0.02
+    assert cal["delta"] > 0.15  # old within-task resampling yields 0 here
+
+
+def test_calibration_reproducible_from_recorded_jobs():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        ev_a = _ev(
+            "baseA",
+            {f"t{i}": [1, 1] if i < 12 else [0, 0] for i in range(40)},
+            2,
+        )
+        ev_b = _ev(
+            "baseB",
+            {f"t{i}": [1, 1] if i < 14 else [0, 0] for i in range(40)},
+            2,
+        )
+        for ev in (ev_a, ev_b):
+            ev.save(root / f"{ev.job}.json")
+        cal = calibrate([ev_a, ev_b], z=2.0, reps=500, seed=13)
+        assert cal["jobs"] == ["baseA", "baseB"]
+        assert cal["reps"] == 500 and cal["seed"] == 13
+        reloaded = [EvalResult.load(root / f"{j}.json") for j in cal["jobs"]]
+        again = calibrate(reloaded, z=cal["z"], reps=cal["reps"], seed=cal["seed"])
+        assert again["delta"] == cal["delta"]
+
+        ev_s = _ev(
+            "baseS",
+            {f"t{i}": [1, 1] if i < 10 else [0, 0] for i in range(40)},
+            2,
+        )
+        ev_s.save(root / f"{ev_s.job}.json")
+        cal_s = calibrate([ev_s], z=2.0, reps=500, seed=13)
+        assert cal_s["jobs"] == ["baseS"] and cal_s["delta"] > 0
+        reloaded_s = [EvalResult.load(root / f"{j}.json") for j in cal_s["jobs"]]
+        again_s = calibrate(
+            reloaded_s, z=cal_s["z"], reps=cal_s["reps"], seed=cal_s["seed"]
+        )
+        assert again_s["delta"] == cal_s["delta"]
+
+        # Repeated evals with identical scores: zero between-run spread, so
+        # delta comes from the task-level bootstrap fallback and must still
+        # reproduce after reload.
+        rb_ident = {f"t{i}": [1, 1] if i < 12 else [0, 0] for i in range(40)}
+        ev_c = _ev("baseC", rb_ident, 2)
+        ev_d = _ev("baseD", rb_ident, 2)
+        ev_c.save(root / f"{ev_c.job}.json")
+        ev_d.save(root / f"{ev_d.job}.json")
+        cal_z = calibrate([ev_c, ev_d], z=2.0, reps=500, seed=13)
+        assert cal_z["sd_null_between"] == 0.0 and cal_z["delta"] > 0
+        reloaded_z = [EvalResult.load(root / f"{j}.json") for j in cal_z["jobs"]]
+        again_z = calibrate(
+            reloaded_z, z=cal_z["z"], reps=cal_z["reps"], seed=cal_z["seed"]
+        )
+        assert again_z["delta"] == cal_z["delta"]
+        assert again_z["method"] == "repeated base evaluations"
+
+
+def test_bootstrap_se_weights_and_empty_tasks():
+    n = 40
+    per = {}
+    for i in range(n):
+        if i < n // 2:
+            per[f"t{i}"] = TaskResult(
+                rewards=[1.0, 0.0],
+                weights=[3.0, 1.0],
+                tokens=[1000.0, 1000.0],
+            )
+        else:
+            per[f"t{i}"] = TaskResult(
+                rewards=[0.0, 0.0],
+                weights=[2.0, 2.0],
+                tokens=[1000.0, 1000.0],
+            )
+    ev = aggregate("baseW", 2, per)
+    assert abs(ev.S - 0.375) < 1e-9
+    expected = 0.75 * math.sqrt(0.25 / n)
+    se = bootstrap_se(ev, reps=2000, seed=7)
+    assert abs(se - expected) < 0.01
+    cal = calibrate([ev], z=2.0, reps=2000, seed=7)
+    assert abs(cal["sd_null_bootstrap"] - math.sqrt(2) * expected) < 0.015
+    assert abs(cal["delta"] - 2.0 * math.sqrt(2) * expected) < 0.03
+
+    empty = aggregate("empty", 2, {})
+    assert bootstrap_se(empty, reps=10) == 0.0
+    empty2 = aggregate(
+        "empty2", 2, {"a": TaskResult(rewards=[], weights=[], tokens=[])}
+    )
+    assert bootstrap_se(empty2, reps=10) == 0.0
+
+
+def test_calibration_repeated_zero_spread_fallback():
+    rewards = {f"t{i}": [1.0, 1.0] if i < 20 else [0.0, 0.0] for i in range(40)}
+    ev_a = _ev("baseA", rewards, 2)
+    ev_b = _ev("baseB", rewards, 2)
+    cal = calibrate([ev_a, ev_b], z=2.0, reps=500, seed=7)
+    assert cal["method"] == "repeated base evaluations"
+    assert cal["S_per_eval"] == [ev_a.S, ev_b.S]
+    assert cal["max_abs_diff"] == 0.0 and cal["sd_null_between"] == 0.0
+    assert cal["sd_null"] == cal["sd_null_bootstrap"]
+    assert abs(cal["delta"] - 2.0 * cal["sd_null_bootstrap"]) < 1e-5
+    expected = math.sqrt(0.25 / 40)
+    assert abs(cal["sd_null_bootstrap"] - math.sqrt(2) * expected) < 0.01
+    assert abs(cal["delta"] - 2.0 * math.sqrt(2) * expected) < 0.02
+    # The removed sqrt(R) scaling would give sd ~ 0.158 and delta ~ 0.316.
+    assert cal["delta"] < 0.25
 
 
 def test_cost_rule_both_branches():
