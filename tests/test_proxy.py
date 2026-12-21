@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import select
 import socket
+import struct
 import sys
 import threading
 import time
@@ -56,6 +59,53 @@ def _raw(port: int, payload: bytes) -> bytes:
     return b"".join(chunks)
 
 
+class StreamingPolicyHandler(BaseHTTPRequestHandler):
+    """Chunked SSE upstream that pauses between events."""
+
+    protocol_version = "HTTP/1.1"
+    first_event = b"data: first\n\n"
+    second_event = b"data: second\n\n"
+    calls: list[dict] = []
+    release = threading.Event()
+
+    def do_POST(self) -> None:  # noqa: N802 (BaseHTTPRequestHandler API)
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 0:
+            self.rfile.read(length)
+        type(self).calls.append({"path": self.path, "headers": dict(self.headers)})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self._chunk(type(self).first_event)
+        type(self).release.wait(timeout=5)
+        self._chunk(type(self).second_event)
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def _chunk(self, data: bytes) -> None:
+        self.wfile.write(f"{len(data):x}\r\n".encode("ascii"))
+        self.wfile.write(data)
+        self.wfile.write(b"\r\n")
+        self.wfile.flush()
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.fixture
+def stream_upstream():
+    StreamingPolicyHandler.calls = []
+    StreamingPolicyHandler.release = threading.Event()
+    server = _serve(StreamingPolicyHandler)
+    try:
+        yield server
+    finally:
+        StreamingPolicyHandler.release.set()
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.fixture
 def policy_upstream():
     stub_upstream.StubPolicyHandler.calls = []
@@ -84,6 +134,23 @@ def rerank_upstream():
 def proxy_server(policy_upstream, rerank_upstream):
     instance = proxy.PolicyProxy(
         "127.0.0.1", policy_upstream, rerank_upstream, HOST_KEY, 5.0
+    )
+    instance.start()
+    try:
+        yield instance
+    finally:
+        instance.stop()
+
+
+@pytest.fixture
+def stream_proxy(stream_upstream, rerank_upstream):
+    port = stream_upstream.server_address[1]
+    instance = proxy.PolicyProxy(
+        "127.0.0.1",
+        f"http://127.0.0.1:{port}/v1",
+        rerank_upstream,
+        HOST_KEY,
+        5.0,
     )
     instance.start()
     try:
@@ -382,6 +449,227 @@ def test_body_deadline_bounds_a_trickle(proxy_server, token):
         thread.join(timeout=1)
         sock.close()
     assert b" 408 " in data
+
+
+def test_streams_sse_chunks_before_upstream_finishes(stream_proxy, capsys):
+    token = stream_proxy.issue_token()
+    connection = http.client.HTTPConnection("127.0.0.1", stream_proxy.port, timeout=5)
+    try:
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=b'{"messages": []}',
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+        response = connection.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "text/event-stream"
+        assert response.getheader("Transfer-Encoding") == "chunked"
+        first = b""
+        while first != StreamingPolicyHandler.first_event:
+            piece = response.read1(65536)
+            assert piece
+            first += piece
+        assert not StreamingPolicyHandler.release.is_set()
+        StreamingPolicyHandler.release.set()
+        rest = response.read()
+    finally:
+        StreamingPolicyHandler.release.set()
+        connection.close()
+    assert first + rest == (
+        StreamingPolicyHandler.first_event + StreamingPolicyHandler.second_event
+    )
+    captured = capsys.readouterr()
+    assert token not in captured.out + captured.err
+    assert HOST_KEY not in captured.out + captured.err
+
+
+def test_stream_forwarding_keeps_auth_and_path_allowlist(stream_proxy):
+    StreamingPolicyHandler.release.set()
+    token = stream_proxy.issue_token()
+    base = stream_proxy.url
+    assert _post(base + "/v1/chat/completions", b"{}")[0] == 401
+    status, data = _post(
+        base + "/v1/chat/completions", b'{"messages": []}', token=token
+    )
+    assert status == 200
+    assert data == (
+        StreamingPolicyHandler.first_event + StreamingPolicyHandler.second_event
+    )
+    call = StreamingPolicyHandler.calls[-1]
+    assert call["path"] == "/v1/chat/completions"
+    assert call["headers"]["Authorization"] == f"Bearer {HOST_KEY}"
+    assert token not in json.dumps(call["headers"])
+    assert _post(base + "/v2/other", b"{}", token=token)[0] == 404
+    request = Request(base + "/v1/chat/completions", method="GET")
+    with pytest.raises(urllib.error.HTTPError) as info:
+        urlopen(request, timeout=5)
+    assert info.value.code == 405
+
+
+def test_stream_size_cap_aborts_without_unbounded_buffering(stream_proxy, monkeypatch):
+    monkeypatch.setattr(proxy, "MAX_BODY_BYTES", 20)
+    StreamingPolicyHandler.release.set()
+    token = stream_proxy.issue_token()
+    payload = (
+        b"POST /v1/chat/completions HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Authorization: Bearer " + token.encode() + b"\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Content-Length: 2\r\n"
+        b"Connection: close\r\n\r\n{}"
+    )
+    raw = _raw(stream_proxy.port, payload)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    assert b" 200 " in head
+    assert b"Transfer-Encoding: chunked" in head
+    assert b"0\r\n\r\n" not in body
+    received = b""
+    while body:
+        size_line, sep, rest = body.partition(b"\r\n")
+        if not sep:
+            break
+        size = int(size_line, 16)
+        if size == 0:
+            break
+        received += rest[:size]
+        body = rest[size + 2 :]
+    assert received == StreamingPolicyHandler.first_event
+    assert len(received) <= proxy.MAX_BODY_BYTES
+
+
+def test_non_stream_json_response_path_unchanged(proxy_server, token):
+    connection = http.client.HTTPConnection("127.0.0.1", proxy_server.port, timeout=5)
+    try:
+        connection.request(
+            "POST",
+            "/v1/chat/completions",
+            body=b'{"messages": []}',
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+        response = connection.getresponse()
+        data = response.read()
+        assert response.status == 200
+        assert response.getheader("Content-Type") == "application/json"
+        assert response.getheader("Transfer-Encoding") is None
+        assert response.getheader("Content-Length") == str(len(data))
+    finally:
+        connection.close()
+    assert json.loads(data)["choices"][0]["message"]["tool_calls"]
+
+
+class DisconnectPolicyHandler(BaseHTTPRequestHandler):
+    """Chunked SSE upstream that notices when its client closes."""
+
+    protocol_version = "HTTP/1.1"
+    first_event = b"data: first\n\n"
+    started = threading.Event()
+    closed = threading.Event()
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 0:
+            self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.write(
+            f"{len(self.first_event):x}\r\n".encode("ascii")
+            + self.first_event
+            + b"\r\n"
+        )
+        self.wfile.flush()
+        type(self).started.set()
+        try:
+            while not type(self).closed.is_set():
+                ready, _, _ = select.select([self.connection], [], [], 0.05)
+                if not ready:
+                    continue
+                if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                    break
+        except OSError:
+            pass
+        finally:
+            type(self).closed.set()
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.mark.parametrize("abort", [False, True])
+def test_stream_client_disconnect_closes_upstream(rerank_upstream, abort):
+    DisconnectPolicyHandler.started = threading.Event()
+    DisconnectPolicyHandler.closed = threading.Event()
+    upstream = _serve(DisconnectPolicyHandler)
+    instance = proxy.PolicyProxy(
+        "127.0.0.1",
+        f"http://127.0.0.1:{upstream.server_address[1]}/v1",
+        rerank_upstream,
+        HOST_KEY,
+        5.0,
+    )
+    instance.start()
+    sock = None
+    try:
+        token = instance.issue_token()
+        sock = socket.create_connection(("127.0.0.1", instance.port), timeout=5)
+        payload = (
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Authorization: Bearer " + token.encode() + b"\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: 2\r\n"
+            b"Connection: close\r\n\r\n{}"
+        )
+        sock.sendall(payload)
+        assert DisconnectPolicyHandler.started.wait(timeout=2)
+        received = b""
+        while DisconnectPolicyHandler.first_event not in received:
+            piece = sock.recv(4096)
+            assert piece
+            received += piece
+        if abort:
+            sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+        sock.close()
+        sock = None
+        assert DisconnectPolicyHandler.closed.wait(timeout=2)
+    finally:
+        if sock is not None:
+            sock.close()
+        instance.stop()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_stream_upstream_failure_before_headers_returns_502(rerank_upstream):
+    instance = proxy.PolicyProxy(
+        "127.0.0.1",
+        "http://127.0.0.1:1/v1",
+        rerank_upstream,
+        HOST_KEY,
+        1.0,
+    )
+    instance.start()
+    try:
+        token = instance.issue_token()
+        status, data = _post(
+            instance.url + "/v1/chat/completions",
+            b'{"stream": true}',
+            token=token,
+        )
+    finally:
+        instance.stop()
+    assert status == 502
+    assert json.loads(data) == {"error": "upstream unavailable"}
 
 
 @pytest.mark.parametrize("bind_host", ["0.0.0.0", "::", "8.8.8.8"])
