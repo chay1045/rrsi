@@ -16,7 +16,9 @@ and exits non-zero.
 Env: ``AGORA_DATA``, ``AGORA_INDEX``, ``AGORA_EMBEDDER``, ``AGORA_DOMAIN``,
 ``AGORA_MODEL``, ``OPENAI_BASE_URL``, ``OPENAI_API_KEY``, ``AGORA_RERANK``
 (the adapter's per-run pin), ``AGORA_REQUEST_RETRIES``,
-``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``. The adapter points
+``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``, ``AGORA_TIMING`` (opt-in ``1``:
+stream replies to split prefill/decode and write a ``timing`` block; off by
+default). The adapter points
 ``OPENAI_BASE_URL`` at its policy proxy, so ``OPENAI_API_KEY`` is the
 per-episode proxy token, never the host policy key.
 """
@@ -47,6 +49,7 @@ REQUEST_TIMEOUT_S = max(1.0, float(os.environ.get("AGORA_REQUEST_TIMEOUT_S", "60
 SEED = int(os.environ["AGORA_SEED"]) if os.environ.get("AGORA_SEED") else None
 RETRY_BASE_S = 2.0
 RETRY_MAX_S = 30.0
+TIMING_DETAIL_LIMIT = 150
 _SLEEP = time.sleep
 
 
@@ -73,6 +76,17 @@ def _clip(value, limit: int = 800) -> str:
         if len(text) <= limit
         else text[:limit] + f" ...[+{len(text) - limit} chars]"
     )
+
+
+def _as_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_int(value) -> int:
+    return int(_as_float(value))
 
 
 def _tokenize_url(base_url: str) -> str:
@@ -257,6 +271,88 @@ class _Live:
         return f"[live] {kind} {json.dumps(f, ensure_ascii=False)[:500]}"
 
 
+def _read_stream(stream, started_at: float) -> tuple[dict, dict]:
+    """Rebuild the non-streaming message and its timing from an SSE stream."""
+    content: str | None = None
+    calls: dict[int, dict] = {}
+    usage: dict | None = None
+    ttft_s: float | None = None
+    try:
+        for chunk in stream:
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage:
+                dump = getattr(chunk_usage, "model_dump", None)
+                if callable(dump):
+                    usage = dict(dump())
+                elif isinstance(chunk_usage, dict):
+                    usage = dict(chunk_usage)
+            for choice in getattr(chunk, "choices", None) or []:
+                delta = getattr(choice, "delta", None)
+                if delta is None:
+                    continue
+                if ttft_s is None and (
+                    getattr(delta, "content", None)
+                    or getattr(delta, "reasoning", None)
+                    or getattr(delta, "reasoning_content", None)
+                    or getattr(delta, "tool_calls", None)
+                ):
+                    ttft_s = time.monotonic() - started_at
+                text = getattr(delta, "content", None)
+                if text is not None:
+                    content = (content or "") + text
+                for position, call in enumerate(
+                    getattr(delta, "tool_calls", None) or []
+                ):
+                    index = getattr(call, "index", None)
+                    if not isinstance(index, int):
+                        index = position
+                    slot = calls.setdefault(
+                        index,
+                        {
+                            "id": None,
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        },
+                    )
+                    call_id = getattr(call, "id", None)
+                    if call_id:
+                        slot["id"] = call_id
+                    call_type = getattr(call, "type", None)
+                    if call_type:
+                        slot["type"] = call_type
+                    function = getattr(call, "function", None)
+                    if function is not None:
+                        name = getattr(function, "name", None)
+                        if name:
+                            slot["function"]["name"] += name
+                        arguments = getattr(function, "arguments", None)
+                        if arguments:
+                            slot["function"]["arguments"] += arguments
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+    wall_s = time.monotonic() - started_at
+    if ttft_s is None:
+        ttft_s = wall_s
+    message: dict = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [calls[index] for index in sorted(calls)]
+    if usage:
+        message["usage"] = usage
+    timing = {
+        "wall_s": wall_s,
+        "ttft_s": ttft_s,
+        "decode_s": wall_s - ttft_s,
+        "prompt_tokens": _as_int(usage.get("prompt_tokens")) if usage else 0,
+        "completion_tokens": _as_int(usage.get("completion_tokens")) if usage else 0,
+    }
+    return message, timing
+
+
 def _client():
     """OpenAI-compatible chat client for the policy endpoint (vLLM or Ollama).
 
@@ -280,6 +376,8 @@ def _client():
 
     stats = {"attempts": 0, "retries": 0, "errors": []}
     seed = SEED
+    unsupported: set[str] = set()
+    droppable = ("stream_options", "stream", "seed", "tool_choice")
 
     def create(request: dict):
         """One request; drop an optional key the endpoint rejects."""
@@ -290,14 +388,17 @@ def _client():
                     **request, timeout=REQUEST_TIMEOUT_S
                 )
             except (BadRequestError, UnprocessableEntityError) as exc:
-                dropped = (
-                    "seed"
-                    if "seed" in request
-                    else ("tool_choice" if "tool_choice" in request else None)
+                lowered = str(exc).lower()
+                dropped = next(
+                    (key for key in droppable if key in lowered and key in request),
+                    None,
                 )
+                if dropped is None:
+                    dropped = next((key for key in droppable if key in request), None)
                 if dropped is None:
                     raise
                 del request[dropped]
+                unsupported.add(dropped)
                 if dropped == "seed":
                     seed = None  # the endpoint does not support it
                 print(
@@ -306,6 +407,7 @@ def _client():
                 )
 
     def call(messages: list[dict], specs: list[dict], force: str | None = None) -> dict:
+        timing_on = _timing_enabled()
         request = {
             "model": MODEL,
             "messages": messages,
@@ -313,21 +415,41 @@ def _client():
             "temperature": policy.TEMPERATURE,
             "max_tokens": policy.MAX_TOKENS,
         }
-        if force == "answer":
+        if force == "answer" and "tool_choice" not in unsupported:
             # The forced answer: the provider must not let the model continue.
             request["tool_choice"] = {
                 "type": "function",
                 "function": {"name": "answer"},
             }
-        elif force == "required":
+        elif force == "required" and "tool_choice" not in unsupported:
             # Final-phase calls before the last: python or answer, not text.
             request["tool_choice"] = "required"
-        if seed is not None:
+        if seed is not None and "seed" not in unsupported:
             request["seed"] = seed
+        if timing_on and "stream" not in unsupported:
+            request["stream"] = True
+            if "stream_options" not in unsupported:
+                request["stream_options"] = {"include_usage": True}
+        message: dict = {}
+        call_timing: dict | None = None
+        started_at = time.monotonic() if timing_on else 0.0
         for attempt in range(REQUEST_RETRIES + 1):
             stats["attempts"] += 1
             try:
                 reply = create(request)
+                if timing_on and request.get("stream"):
+                    message, call_timing = _read_stream(reply, started_at)
+                else:
+                    choice = reply.choices[0].message
+                    # Only the OpenAI message fields: the reply is sent back on
+                    # every turn.
+                    message = {"role": "assistant", "content": choice.content}
+                    if choice.tool_calls:
+                        message["tool_calls"] = [
+                            c.model_dump() for c in choice.tool_calls
+                        ]
+                    if reply.usage:
+                        message["usage"] = reply.usage.model_dump()
                 break
             except Exception as exc:
                 stats["errors"].append(type(exc).__name__)
@@ -335,13 +457,8 @@ def _client():
                     raise
                 stats["retries"] += 1
                 _SLEEP(_retry_delay(attempt))
-        choice = reply.choices[0].message
-        # Only the OpenAI message fields: the reply is sent back on every turn.
-        message = {"role": "assistant", "content": choice.content}
-        if choice.tool_calls:
-            message["tool_calls"] = [c.model_dump() for c in choice.tool_calls]
-        if reply.usage:
-            message["usage"] = reply.usage.model_dump()
+        if timing_on and call_timing is not None:
+            message["_timing"] = call_timing
         return message
 
     call.stats = stats
@@ -509,6 +626,43 @@ def _reset_retrieval_stats() -> None:
         pass
 
 
+def _timing_enabled() -> bool:
+    search = getattr(tools, "index_search", None)
+    timing = getattr(search, "timing", None)
+    checker = getattr(timing, "enabled", None)
+    if callable(checker):
+        try:
+            return bool(checker())
+        except Exception:
+            pass
+    return os.environ.get("AGORA_TIMING") == "1"
+
+
+def _timing_stats() -> dict:
+    search = getattr(tools, "index_search", None)
+    reader = getattr(search, "timing_stats", None)
+    if not callable(reader):
+        return {}
+    try:
+        return dict(reader())
+    except Exception:
+        return {}
+
+
+def _record_tool_timing(
+    stats: dict[str, dict], name: str, seconds: float, failed: bool
+) -> None:
+    for key in ("all", name):
+        entry = stats.get(key)
+        if entry is None:
+            entry = {"calls": 0, "wall_s": 0.0, "errors": 0}
+            stats[key] = entry
+        entry["calls"] += 1
+        entry["wall_s"] += seconds
+        if failed:
+            entry["errors"] += 1
+
+
 def run_task(
     task: tasks.Task,
     out_dir,
@@ -546,11 +700,38 @@ def run_task(
     scratch.mkdir(parents=True, exist_ok=True)
     _reset_retrieval_stats()
     previous_scratch = os.environ.get("AGORA_SCRATCH")
+    timing_on = _timing_enabled()
 
     usage: dict = {}
     usage_reports: list[dict] = []  # the error path has no graph state
     history: list[dict] = []  # the whole episode, unlike the compacted state
     seen: set = set()
+    model_timing = (
+        {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "wall_s": 0.0,
+            "ttft_s": 0.0,
+            "decode_s": 0.0,
+            "calls_detail": [],
+        }
+        if timing_on
+        else None
+    )
+    summary_timing = (
+        {
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "wall_s": 0.0,
+        }
+        if timing_on
+        else None
+    )
+    tool_timing: dict[str, dict] | None = (
+        {"all": {"calls": 0, "wall_s": 0.0, "errors": 0}} if timing_on else None
+    )
     log(
         "run_start",
         task=task.id,
@@ -587,17 +768,76 @@ def run_task(
         try:
             reply = dict(client(messages, specs, force=force))
         except BaseException as exc:
+            if timing_on and model_timing is not None:
+                try:
+                    wall_s = time.monotonic() - request_started
+                    model_timing["calls"] += 1
+                    model_timing["wall_s"] += wall_s
+                    model_timing["decode_s"] += wall_s
+                    if len(model_timing["calls_detail"]) < TIMING_DETAIL_LIMIT:
+                        model_timing["calls_detail"].append(
+                            {
+                                "turn": turn,
+                                "wall_s": wall_s,
+                                "ttft_s": 0.0,
+                                "decode_s": wall_s,
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                            }
+                        )
+                except Exception:  # observability must not mask the failure
+                    pass
             log("model_error", turn=turn, error=f"{type(exc).__name__}: {exc}")
             raise
+        call_timing = reply.pop("_timing", None)
+        elapsed_s = time.monotonic() - request_started
         # Keep usage on the reply: graph._add_usage() reads it for the anchor
         # and the trajectory total, then removes it from the replayed message.
         report = reply.get("usage")
         if isinstance(report, dict) and report:
             usage_reports.append(dict(report))
+        if timing_on and model_timing is not None:
+            if isinstance(call_timing, dict):
+                wall_s = max(_as_float(call_timing.get("wall_s")), elapsed_s)
+                ttft_s = min(max(0.0, _as_float(call_timing.get("ttft_s"))), wall_s)
+                decode_s = wall_s - ttft_s
+                prompt_tokens = _as_int(call_timing.get("prompt_tokens"))
+                completion_tokens = _as_int(call_timing.get("completion_tokens"))
+            else:
+                wall_s = elapsed_s
+                ttft_s = 0.0
+                decode_s = wall_s
+                prompt_tokens = (
+                    _as_int(report.get("prompt_tokens"))
+                    if isinstance(report, dict)
+                    else 0
+                )
+                completion_tokens = (
+                    _as_int(report.get("completion_tokens"))
+                    if isinstance(report, dict)
+                    else 0
+                )
+            model_timing["calls"] += 1
+            model_timing["prompt_tokens"] += prompt_tokens
+            model_timing["completion_tokens"] += completion_tokens
+            model_timing["wall_s"] += wall_s
+            model_timing["ttft_s"] += ttft_s
+            model_timing["decode_s"] += decode_s
+            if len(model_timing["calls_detail"]) < TIMING_DETAIL_LIMIT:
+                model_timing["calls_detail"].append(
+                    {
+                        "turn": turn,
+                        "wall_s": wall_s,
+                        "ttft_s": ttft_s,
+                        "decode_s": decode_s,
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                    }
+                )
         log(
             "model_reply",
             turn=turn,
-            elapsed_s=round(time.monotonic() - request_started, 3),
+            elapsed_s=round(elapsed_s, 3),
             content=reply.get("content"),
             tool_calls=reply.get("tool_calls"),
             usage=report,
@@ -610,11 +850,22 @@ def run_task(
     def dispatch(name, args, ctx):
         log("tool_call", name=name, args=args)
         before = _retrieval_stats()
+        started_tool = time.monotonic() if timing_on else 0.0
+        failed = False
         try:
             result = original_dispatch(name, args, ctx)
         except BaseException as exc:
+            failed = True
             log("tool_error", name=name, error=f"{type(exc).__name__}: {exc}")
             raise
+        finally:
+            if timing_on and tool_timing is not None:
+                try:
+                    _record_tool_timing(
+                        tool_timing, name, time.monotonic() - started_tool, failed
+                    )
+                except Exception:
+                    pass
         log("tool_result", name=name, result=str(result))
         after = _retrieval_stats()
         if int(after.get("rerank_fallbacks") or 0) > int(
@@ -631,6 +882,34 @@ def run_task(
             )
         return result
 
+    timed_summarize = summarize
+    if timing_on and summary_timing is not None and summarize is not None:
+
+        def tracked_summary(request):
+            started_summary = time.monotonic()
+            result = None
+            try:
+                result = summarize(request)
+                return result
+            finally:
+                try:
+                    summary_timing["calls"] += 1
+                    summary_timing["wall_s"] += time.monotonic() - started_summary
+                    usage_dict = (
+                        result.get("usage") if isinstance(result, dict) else None
+                    )
+                    if isinstance(usage_dict, dict):
+                        summary_timing["prompt_tokens"] += _as_int(
+                            usage_dict.get("prompt_tokens")
+                        )
+                        summary_timing["completion_tokens"] += _as_int(
+                            usage_dict.get("completion_tokens")
+                        )
+                except Exception:  # observability must not end an episode
+                    pass
+
+        timed_summarize = tracked_summary
+
     tools.dispatch = dispatch
     # One scratch directory per episode. The python tool reads it on every call,
     # so notes.md survives; restoring the old value keeps a reused process from
@@ -645,7 +924,7 @@ def run_task(
             task.query,
             model,
             ctx or _context(task),
-            summarize=summarize,
+            summarize=timed_summarize,
             notes=notes,
             count=count,
         )
@@ -747,6 +1026,37 @@ def run_task(
         "tool_calls": tool_calls,
         "messages": history,
     }
+    if (
+        timing_on
+        and model_timing is not None
+        and summary_timing is not None
+        and tool_timing is not None
+    ):
+        try:
+            retrieval_timing = {
+                "embed_model_load_s": 0.0,
+                "embed_s": 0.0,
+                "bm25_s": 0.0,
+                "dense_s": 0.0,
+                "rerank_s": 0.0,
+            }
+            retrieval_timing.update(_timing_stats())
+            unaccounted_s = wall_time - (
+                model_timing["wall_s"]
+                + summary_timing["wall_s"]
+                + tool_timing["all"]["wall_s"]
+            )
+            trajectory["timing"] = {
+                "enabled": True,
+                "wall_time_s": wall_time,
+                "model": model_timing,
+                "summary": summary_timing,
+                "tools": tool_timing,
+                "retrieval": retrieval_timing,
+                "unaccounted_s": unaccounted_s,
+            }
+        except Exception:  # observability must not end an episode
+            pass
     _write(out / "trajectory.json", json.dumps(trajectory, ensure_ascii=False))
     if answered and answer is not None:
         _write(answer_path, answer + "\n")

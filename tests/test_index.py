@@ -23,7 +23,10 @@ build = module_from_spec(spec)
 sys.modules[spec.name] = build  # dataclasses looks its own module up here
 spec.loader.exec_module(build)
 
-import search  # noqa: E402  (index/ is on sys.path)
+import embed  # noqa: E402  (index/ is on sys.path)
+import rerank  # noqa: E402
+import search  # noqa: E402
+import timing  # noqa: E402
 
 
 class WordTokenizer:
@@ -1029,6 +1032,84 @@ def test_bm25_rejects_a_pre_v5_index(state):
     try:
         with pytest.raises(RuntimeError, match=r"chunker v5.*build\.py --embed"):
             search.bm25_chunks(con, "x")
+    finally:
+        con.close()
+
+
+def test_timing_disabled_by_default_records_nothing(tmp_path, monkeypatch):
+    pytest.importorskip("sqlite_vec")
+    monkeypatch.delenv("AGORA_TIMING", raising=False)
+    timing.reset()
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    (root / "a.md").write_text("# Alpha\n\nalpha alpha\n", encoding="utf-8")
+    (root / "b.md").write_text("# Zebra\n\nzebra zebra\n", encoding="utf-8")
+    _, _, db, _ = build.build_domain(
+        "Test Domain",
+        docs,
+        tmp_path / "index",
+        FakeEmbedder(),
+        tokenizer=WordTokenizer(),
+    )
+
+    class PreferZebra:
+        def score(self, query, documents):
+            return [1.0 if "zebra" in text else 0.0 for text in documents]
+
+    con = sqlite3.connect(db)
+    try:
+        vector = FakeEmbedder.vector("zebra")
+        plain = search.hybrid_chunks(con, "alpha", vector, k=2)
+        reranked = search.hybrid_chunks(
+            con, "alpha", vector, k=1, reranker=PreferZebra()
+        )
+        assert plain and plain[0][1].endswith("/a.md")
+        assert reranked and reranked[0][1].endswith("/b.md")
+        assert timing.stats() == {}
+    finally:
+        con.close()
+
+
+def test_timing_records_retrieval_stages_and_reset(tmp_path, monkeypatch):
+    pytest.importorskip("sqlite_vec")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    search.reset_retrieval_stats()
+    docs = tmp_path / "docs"
+    root = docs / "Test Domain"
+    root.mkdir(parents=True)
+    (root / "a.md").write_text("# Alpha\n\nalpha alpha\n", encoding="utf-8")
+    (root / "b.md").write_text("# Zebra\n\nzebra zebra\n", encoding="utf-8")
+    _, _, db, _ = build.build_domain(
+        "Test Domain",
+        docs,
+        tmp_path / "index",
+        FakeEmbedder(),
+        tokenizer=WordTokenizer(),
+    )
+
+    class FakeModel:
+        def encode_queries(self, texts):
+            return np.stack([FakeEmbedder.vector(text) for text in texts])
+
+    class FakeReranker(rerank.VllmReranker):
+        def _score_batch(self, query, documents):
+            return [1.0 if "zebra" in text else 0.0 for text in documents]
+
+    monkeypatch.setattr(embed, "_MODEL", FakeModel())
+    con = sqlite3.connect(db)
+    try:
+        hits = search.hybrid_search_ranked(con, "alpha", k=1, reranker=FakeReranker())
+        assert hits and hits[0][0].endswith("/b.md")
+        stats = timing.stats()
+        for key in ("embed_s", "bm25_s", "dense_s", "rerank_s"):
+            assert key in stats
+            assert stats[key] >= 0.0
+        assert search.timing_stats() == stats
+
+        search.reset_retrieval_stats()
+        assert timing.stats() == {}
+        assert search.timing_stats() == {}
     finally:
         con.close()
 

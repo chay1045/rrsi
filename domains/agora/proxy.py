@@ -17,7 +17,10 @@ from __future__ import annotations
 import hmac
 import http.client
 import ipaddress
+import os
 import secrets
+import select
+import socket
 import threading
 import time
 import urllib.error
@@ -332,6 +335,9 @@ class PolicyProxy:
             with self._opener.open(request, timeout=self.timeout_s) as response:
                 status = response.status
                 content_type = response.headers.get("Content-Type", "application/json")
+                if self._is_event_stream(content_type):
+                    self._stream(handler, response, status, content_type)
+                    return
                 data = response.read(MAX_BODY_BYTES + 1)
         except urllib.error.HTTPError as exc:
             status = exc.code
@@ -350,6 +356,96 @@ class PolicyProxy:
             )
             return
         self._send(handler, status, data, content_type=content_type)
+
+    @staticmethod
+    def _is_event_stream(content_type: str) -> bool:
+        return content_type.split(";", 1)[0].strip().lower() == "text/event-stream"
+
+    @staticmethod
+    def _stream(
+        handler: BaseHTTPRequestHandler,
+        response: http.client.HTTPResponse,
+        status: int,
+        content_type: str,
+    ) -> None:
+        stop = threading.Event()
+        upstream_sock = None
+        try:
+            upstream_sock = socket.socket(fileno=os.dup(response.fileno()))
+        except (AttributeError, OSError, ValueError):
+            upstream_sock = None
+
+        def watch_client() -> None:
+            connection = handler.connection
+            disconnected = False
+            while not stop.is_set():
+                try:
+                    readable, _, _ = select.select([connection], [], [], 0.1)
+                except (OSError, ValueError):
+                    disconnected = True
+                    break
+                if not readable:
+                    continue
+                try:
+                    peek = connection.recv(1, socket.MSG_PEEK)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    disconnected = True
+                    break
+                if peek != b"":
+                    stop.wait(0.05)
+                    continue
+                disconnected = True
+                break
+            if disconnected:
+                handler.close_connection = True
+                if upstream_sock is not None:
+                    try:
+                        upstream_sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        watcher = (
+            threading.Thread(target=watch_client, daemon=True)
+            if upstream_sock is not None
+            else None
+        )
+        if watcher is not None:
+            watcher.start()
+        try:
+            handler.send_response(status)
+            handler.send_header("Content-Type", content_type)
+            handler.send_header("Transfer-Encoding", "chunked")
+            handler.send_header("Connection", "close")
+            handler.close_connection = True
+            handler.end_headers()
+            handler.wfile.flush()
+            total = 0
+            while True:
+                chunk = response.read1(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_BODY_BYTES:
+                    return
+                handler.wfile.write(
+                    f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n"
+                )
+                handler.wfile.flush()
+            handler.wfile.write(b"0\r\n\r\n")
+            handler.wfile.flush()
+        except (OSError, ValueError, http.client.HTTPException):
+            handler.close_connection = True
+        finally:
+            stop.set()
+            if upstream_sock is not None:
+                try:
+                    upstream_sock.close()
+                except OSError:
+                    pass
+            if watcher is not None:
+                watcher.join(timeout=0.3)
 
     @staticmethod
     def _send(

@@ -573,6 +573,17 @@ def test_env_args_forward_the_retry_policy(monkeypatch):
     assert "AGORA_SEED=7" in args
 
 
+def test_env_args_forward_timing_flag_only_when_set(monkeypatch):
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    args = ADAPTER._env_args()
+    index = args.index("AGORA_TIMING=1")
+    assert args[index - 1] == "--env"
+
+    monkeypatch.delenv("AGORA_TIMING")
+    args = ADAPTER._env_args()
+    assert not any("AGORA_TIMING" in arg for arg in args)
+
+
 def test_env_args_omit_unset_policy_budget(monkeypatch):
     monkeypatch.delenv("AGORA_TEMPERATURE", raising=False)
     monkeypatch.delenv("AGORA_CONTEXT_WINDOW", raising=False)

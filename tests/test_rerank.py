@@ -20,6 +20,7 @@ import cli  # noqa: E402
 import harness.tools as tools  # noqa: E402
 import rerank  # noqa: E402  (tools.py put index/ on sys.path)
 import search  # noqa: E402
+import timing  # noqa: E402
 
 
 class ScoreHandler(BaseHTTPRequestHandler):
@@ -93,6 +94,21 @@ def test_score_rejects_a_short_response(score_server):
     ScoreHandler.bad = True
     with pytest.raises(RuntimeError, match="rows for 2 documents"):
         rerank.VllmReranker(url=score_server).score("q", ["a", "b"])
+
+
+def test_score_records_rerank_time_when_enabled(score_server, monkeypatch):
+    monkeypatch.delenv("AGORA_TIMING", raising=False)
+    timing.reset()
+    client = rerank.VllmReranker(url=score_server)
+    client.score("q", ["a 1", "b 2"])
+    assert timing.stats() == {}
+
+    monkeypatch.setenv("AGORA_TIMING", "1")
+    timing.reset()
+    client.score("q", ["a 1", "b 2"])
+    stats = timing.stats()
+    assert stats["rerank_s"] >= 0.0
+    assert stats["rerank_attempts"] == 1
 
 
 def test_missing_service_names_the_fallback():
