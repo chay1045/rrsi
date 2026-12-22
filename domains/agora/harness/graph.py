@@ -341,6 +341,9 @@ def build(
                     predicted = counted
         reply = dict(client(request, specs, force=force))
         update["messages"] = messages + [reply]
+        if not _empty_reply(reply):
+            # A productive reply ends the consecutive empty run.
+            update["empty_retries"] = 0
         usage = reply.get("usage")
         anchor = _anchor(request, specs, usage)
         if anchor:

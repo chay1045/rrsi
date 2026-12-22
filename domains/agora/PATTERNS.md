@@ -16,8 +16,10 @@ harness.
 
 **Status:** fixed in H_0 before the baseline. `policy.MAX_TOKENS` is 4096 and
 `graph` has a bounded `nudge` node (`policy.EMPTY_TURN_RETRIES`), so an empty
-reply no longer ends the episode. Do not add a second retry loop; improve the
-existing one only if the baseline still shows empty turns at `END`.
+reply no longer ends the episode. As of issue #51 the budget counts consecutive
+empty replies (`EMPTY_TURN_RETRIES = 3`) and resets after any reply with
+content or a tool call. Do not add a second retry loop; improve the existing
+one only if the baseline still shows empty turns at `END`.
 
 **Mechanism (old H_0).** `graph.after_agent` routed any assistant message
 without tool calls to `END`. A model can spend its whole completion budget on
