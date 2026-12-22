@@ -430,6 +430,35 @@ def test_empty_final_turn_is_not_an_answer(tmp_path, monkeypatch):
     assert not (tmp_path / "answer.txt").exists()
 
 
+def test_empty_length_reply_updates_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.policy, "EMPTY_TURN_RETRIES", 0)
+    client = scripted(
+        {
+            "role": "assistant",
+            "content": None,
+            "_finish_reason": "length",
+            "usage": {
+                "prompt_tokens": 200,
+                "completion_tokens": 8192,
+                "total_tokens": 8392,
+                "completion_tokens_details": {"reasoning_tokens": 8000},
+            },
+        }
+    )
+
+    trajectory = cli.run_task(TASK, tmp_path, client=client, ctx=CTX)
+
+    assert trajectory["stop_reason"] == "empty_turn"
+    diagnostics = trajectory["diagnostics"]
+    assert diagnostics["calls"] == 1
+    assert diagnostics["length_replies"] == 1
+    assert diagnostics["empty_replies"] == 1
+    assert diagnostics["finish_reasons"] == {"length": 1}
+    assert diagnostics["last_finish_reason"] == "length"
+    assert diagnostics["reasoning_tokens"] == 8000
+    assert diagnostics["reasoning_reported_calls"] == 1
+
+
 def test_unanswered_episode_is_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.policy, "MAX_TURNS", 1)
     monkeypatch.setattr(cli.policy, "FINAL_TURNS", 0)
@@ -502,11 +531,19 @@ def test_episode_completes_after_a_transient_500(tmp_path, monkeypatch):
     assert trajectory["answered"] is True
     assert trajectory["retries"] == 1
     assert trajectory["infra_error"] is None
+    assert trajectory["diagnostics"]["finish_reasons"] == {"tool_calls": 1}
+    assert trajectory["diagnostics"]["last_finish_reason"] == "tool_calls"
     assert (tmp_path / "answer.txt").read_text() == "10.37 pp\n"
 
 
-def _reply(content="10.37 pp", finish_reason="stop"):
+def _reply(content="10.37 pp", finish_reason="stop", reasoning_tokens=None):
     from types import SimpleNamespace
+
+    def usage_dump():
+        usage = {"total_tokens": 1}
+        if reasoning_tokens is not None:
+            usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+        return usage
 
     return SimpleNamespace(
         choices=[
@@ -515,7 +552,7 @@ def _reply(content="10.37 pp", finish_reason="stop"):
                 finish_reason=finish_reason,
             )
         ],
-        usage=SimpleNamespace(model_dump=lambda: {"total_tokens": 1}),
+        usage=SimpleNamespace(model_dump=usage_dump),
     )
 
 
@@ -533,7 +570,7 @@ def _fake_endpoint(monkeypatch, completions):
     return openai
 
 
-def _stream_chunk(content=None, tool_calls=None, reasoning=None):
+def _stream_chunk(content=None, tool_calls=None, reasoning=None, finish_reason=None):
     from types import SimpleNamespace
 
     delta = SimpleNamespace(
@@ -542,7 +579,7 @@ def _stream_chunk(content=None, tool_calls=None, reasoning=None):
         tool_calls=tool_calls,
     )
     return SimpleNamespace(
-        choices=[SimpleNamespace(delta=delta, finish_reason=None)],
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)],
         usage=None,
     )
 
@@ -716,13 +753,35 @@ def test_client_drops_a_rejected_seed(monkeypatch):
     assert ["seed" in request for request in requests] == [True, False, False]
 
 
+def test_client_non_streaming_returns_finish_reason_and_reasoning_tokens(monkeypatch):
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            return _reply(content=None, finish_reason="length", reasoning_tokens=600)
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.delenv("AGORA_TIMING", raising=False)
+
+    reply = cli._client()([{"role": "user", "content": "q"}], cli.tools.SPECS)
+
+    assert "stream" not in requests[0]
+    assert "stream_options" not in requests[0]
+    assert reply["content"] is None
+    assert reply["_finish_reason"] == "length"
+    assert reply["usage"]["completion_tokens_details"] == {"reasoning_tokens": 600}
+    assert "_timing" not in reply
+
+
 def test_summarizer_has_no_tools_and_keeps_thinking_on(monkeypatch):
     requests = []
 
     class Completions:
         def create(self, **kwargs):
             requests.append(kwargs)
-            return _reply("checkpoint")
+            return _reply("checkpoint", reasoning_tokens=2)
 
     _fake_endpoint(monkeypatch, Completions())
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
@@ -732,8 +791,12 @@ def test_summarizer_has_no_tools_and_keeps_thinking_on(monkeypatch):
 
     assert result == {
         "content": "checkpoint",
-        "usage": {"total_tokens": 1},
+        "usage": {
+            "total_tokens": 1,
+            "completion_tokens_details": {"reasoning_tokens": 2},
+        },
         "truncated": False,
+        "finish_reason": "stop",
     }
     assert "tools" not in requests[0]
     assert requests[0]["temperature"] == 0.0
@@ -749,7 +812,9 @@ def test_summarizer_flags_a_truncated_checkpoint(monkeypatch):
     _fake_endpoint(monkeypatch, Completions())
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
 
-    assert cli._summarizer()("compress")["truncated"] is True
+    result = cli._summarizer()("compress")
+    assert result["truncated"] is True
+    assert result["finish_reason"] == "length"
 
 
 def test_summarizer_passes_the_effort_override(monkeypatch):
@@ -775,7 +840,12 @@ def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):
     from types import SimpleNamespace
 
     requests = []
-    usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    usage = {
+        "prompt_tokens": 12,
+        "completion_tokens": 5,
+        "total_tokens": 17,
+        "completion_tokens_details": {"reasoning_tokens": 3},
+    }
 
     class Stream:
         def __init__(self, chunks):
@@ -803,7 +873,8 @@ def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):
                 tool_calls=[
                     _tool_delta(0, None, None, 'ue": "10.37 pp"}'),
                     _tool_delta(1, None, None, 'tern": "m"}'),
-                ]
+                ],
+                finish_reason="tool_calls",
             ),
             SimpleNamespace(
                 choices=[],
@@ -830,6 +901,7 @@ def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):
     assert requests[0]["stream"] is True
     assert requests[0]["stream_options"] == {"include_usage": True}
     assert reply["content"] == "10.37 pp"
+    assert reply["_finish_reason"] == "tool_calls"
     assert reply["tool_calls"] == [
         {
             "id": "c1",
@@ -851,6 +923,62 @@ def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):
     assert timing["prompt_tokens"] == 12
     assert timing["completion_tokens"] == 5
     assert stream.closed is True
+
+
+def test_timing_streams_an_empty_length_reply(monkeypatch):
+    from types import SimpleNamespace
+
+    marker = "SECRET-REASONING-TEXT"
+    usage = {
+        "prompt_tokens": 100,
+        "completion_tokens": 8192,
+        "total_tokens": 8292,
+        "completion_tokens_details": {"reasoning_tokens": 8000},
+    }
+    chunks = [
+        _stream_chunk(reasoning=marker),
+        _stream_chunk(finish_reason="length"),
+        SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(model_dump=lambda: dict(usage)),
+        ),
+    ]
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(kwargs)
+            return chunks
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+
+    reply = cli._client()([{"role": "user", "content": "q"}], cli.tools.SPECS)
+
+    assert requests[0]["stream"] is True
+    assert reply["content"] is None
+    assert reply["_finish_reason"] == "length"
+    assert reply["usage"] == usage
+    timing = reply["_timing"]
+    assert timing["prompt_tokens"] == 100
+    assert timing["completion_tokens"] == 8192
+    assert marker not in json.dumps(reply)
+
+
+def test_read_stream_captures_finish_reason_when_delta_is_absent():
+    from types import SimpleNamespace
+
+    chunk = SimpleNamespace(
+        choices=[SimpleNamespace(delta=None, finish_reason="stop")],
+        usage=None,
+    )
+
+    message, timing = cli._read_stream([chunk], cli.time.monotonic())
+
+    assert message["_finish_reason"] == "stop"
+    assert message["content"] is None
+    assert timing["wall_s"] >= 0.0
 
 
 def test_timing_retry_wall_includes_failed_attempt_and_backoff(monkeypatch):
@@ -960,6 +1088,35 @@ def test_timing_drops_rejected_stream_options(monkeypatch, capsys):
     assert requests[2]["tool_choice"]["function"]["name"] == "answer"
 
 
+def test_timing_non_streaming_fallback_keeps_finish_reason(monkeypatch, capsys):
+    class Rejected(Exception):
+        pass
+
+    requests = []
+
+    class Completions:
+        def create(self, **kwargs):
+            requests.append(dict(kwargs))
+            if "stream" in kwargs:
+                raise Rejected("stream is not supported")
+            return _reply(finish_reason="length", reasoning_tokens=4)
+
+    openai = _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(openai, "BadRequestError", Rejected)
+    monkeypatch.setattr(openai, "UnprocessableEntityError", Rejected)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("AGORA_TIMING", "1")
+
+    reply = cli._client()([{"role": "user", "content": "q"}], cli.tools.SPECS)
+
+    assert len(requests) == 2
+    assert requests[0]["stream"] is True
+    assert "stream" not in requests[1]
+    assert reply["_finish_reason"] == "length"
+    assert reply["usage"]["completion_tokens_details"] == {"reasoning_tokens": 4}
+    assert "rejected stream" in capsys.readouterr().err
+
+
 def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkeypatch):
     monkeypatch.setenv("AGORA_TIMING", "1")
     monkeypatch.setattr(cli.tools, "dispatch", lambda name, args, ctx: "ok")
@@ -970,7 +1127,9 @@ def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkey
                 "prompt_tokens": 100,
                 "completion_tokens": 10,
                 "total_tokens": 110,
+                "completion_tokens_details": {"reasoning_tokens": 4},
             },
+            "_finish_reason": "tool_calls",
             "_timing": {
                 "wall_s": 1.0,
                 "ttft_s": 0.25,
@@ -986,6 +1145,7 @@ def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkey
                 "completion_tokens": 6,
                 "total_tokens": 46,
             },
+            "_finish_reason": "tool_calls",
             "_timing": {
                 "wall_s": 0.5,
                 "ttft_s": 0.1,
@@ -1003,12 +1163,20 @@ def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkey
     assert timing["model"]["calls"] == 2
     assert timing["model"]["prompt_tokens"] == 140
     assert timing["model"]["completion_tokens"] == 16
+    assert timing["model"]["reasoning_tokens"] == 4
+    assert timing["model"]["reasoning_reported_calls"] == 1
     assert timing["model"]["wall_s"] == pytest.approx(1.5)
     assert timing["model"]["ttft_s"] == pytest.approx(0.35)
     assert timing["model"]["decode_s"] == pytest.approx(1.15)
     assert [entry["turn"] for entry in timing["model"]["calls_detail"]] == [1, 2]
     assert timing["model"]["calls_detail"][0]["prompt_tokens"] == 100
     assert timing["model"]["calls_detail"][1]["completion_tokens"] == 6
+    assert [c["finish_reason"] for c in timing["model"]["calls_detail"]] == [
+        "tool_calls",
+        "tool_calls",
+    ]
+    assert timing["model"]["calls_detail"][0]["reasoning_tokens"] == 4
+    assert timing["model"]["calls_detail"][1]["reasoning_tokens"] is None
     assert timing["tools"]["all"]["calls"] == timing["tools"]["grep"]["calls"] == 1
     assert timing["tools"]["all"]["errors"] == timing["tools"]["grep"]["errors"] == 0
     assert timing["tools"]["all"]["wall_s"] >= 0.0
@@ -1017,6 +1185,19 @@ def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkey
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "wall_s": 0.0,
+        "reasoning_tokens": 0,
+        "reasoning_reported_calls": 0,
+        "finish_reasons": {},
+        "last_finish_reason": None,
+    }
+    assert trajectory["diagnostics"] == {
+        "calls": 2,
+        "finish_reasons": {"tool_calls": 2},
+        "last_finish_reason": "tool_calls",
+        "length_replies": 0,
+        "empty_replies": 0,
+        "reasoning_tokens": 4,
+        "reasoning_reported_calls": 1,
     }
     assert timing["retrieval"]["embed_model_load_s"] == 0.0
     assert timing["retrieval"]["rerank_s"] == 0.0
@@ -1030,6 +1211,7 @@ def test_timing_block_is_written_to_trajectory_and_not_messages(tmp_path, monkey
     )
     for message in trajectory["messages"]:
         assert "_timing" not in message
+        assert "_finish_reason" not in message
         assert "usage" not in message
 
 
@@ -1037,6 +1219,7 @@ def test_timing_off_keeps_non_streaming_request_and_no_timing_block(
     tmp_path, monkeypatch
 ):
     monkeypatch.delenv("AGORA_TIMING", raising=False)
+    monkeypatch.setattr(cli.policy, "EMPTY_TURN_RETRIES", 0)
     requests = []
 
     class Completions:
@@ -1056,10 +1239,56 @@ def test_timing_off_keeps_non_streaming_request_and_no_timing_block(
     trajectory = cli.run_task(
         TASK,
         tmp_path,
-        client=scripted({**call("answer", {"value": "10.37 pp"})}),
+        client=scripted(
+            {
+                "role": "assistant",
+                "content": None,
+                "_finish_reason": "length",
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 8192,
+                    "total_tokens": 8292,
+                    "completion_tokens_details": {"reasoning_tokens": 8000},
+                },
+            }
+        ),
         ctx=CTX,
     )
     assert "timing" not in trajectory
+    assert trajectory["stop_reason"] == "empty_turn"
+    diagnostics = trajectory["diagnostics"]
+    assert diagnostics["length_replies"] == 1
+    assert diagnostics["empty_replies"] == 1
+    assert diagnostics["finish_reasons"] == {"length": 1}
+    assert diagnostics["last_finish_reason"] == "length"
+    assert diagnostics["reasoning_tokens"] == 8000
+    assert diagnostics["reasoning_reported_calls"] == 1
+    for message in trajectory["messages"]:
+        assert "_timing" not in message
+        assert "_finish_reason" not in message
+        assert "usage" not in message
+
+
+def test_diagnostics_finish_reason_counts_are_bounded():
+    counts = {}
+    for index in range(12):
+        cli._record_finish_reason(counts, f"{index:02d}-" + "x" * 80)
+    cli._record_finish_reason(counts, None)
+
+    assert len(counts) <= cli.FINISH_REASON_LIMIT + 1
+    assert all(len(key) <= cli.FINISH_REASON_MAX_CHARS for key in counts)
+    assert sum(counts.values()) == 12
+    assert counts["other"] == 4
+
+
+def test_reasoning_tokens_accepts_top_level_field_and_rejects_non_finite():
+    assert cli._reasoning_tokens({"reasoning_tokens": 7}) == (7, True)
+    assert cli._reasoning_tokens(
+        {"completion_tokens_details": {"reasoning_tokens": float("nan")}}
+    ) == (0, False)
+    assert cli._reasoning_tokens(
+        {"completion_tokens_details": {"reasoning_tokens": float("inf")}}
+    ) == (0, False)
 
 
 def test_timing_records_tool_and_retrieval_stats(tmp_path, monkeypatch, capsys):
@@ -1137,7 +1366,9 @@ def test_timing_summary_call_is_recorded(tmp_path, monkeypatch):
                 "prompt_tokens": 40,
                 "completion_tokens": 4,
                 "total_tokens": 44,
+                "completion_tokens_details": {"reasoning_tokens": 3},
             },
+            "finish_reason": "stop",
         }
 
     replies = [
@@ -1183,6 +1414,10 @@ def test_timing_summary_call_is_recorded(tmp_path, monkeypatch):
     assert timing["summary"]["prompt_tokens"] == 40 * compactions
     assert timing["summary"]["completion_tokens"] == 4 * compactions
     assert timing["summary"]["wall_s"] >= 0.0
+    assert timing["summary"]["finish_reasons"] == {"stop": compactions}
+    assert timing["summary"]["last_finish_reason"] == "stop"
+    assert timing["summary"]["reasoning_tokens"] == 3 * compactions
+    assert timing["summary"]["reasoning_reported_calls"] == compactions
     assert timing["model"]["calls"] == trajectory["turns"] == 5
     assert timing["model"]["prompt_tokens"] == 55
     assert timing["model"]["completion_tokens"] == 10
@@ -1205,5 +1440,41 @@ def test_timing_summary_call_is_recorded(tmp_path, monkeypatch):
     assert failed["timing"]["model"]["calls"] == 2
     assert failed["timing"]["model"]["calls_detail"][-1]["prompt_tokens"] == 0
     assert failed["timing"]["model"]["calls_detail"][-1]["decode_s"] >= 0.0
+    assert failed["timing"]["model"]["calls_detail"][-1]["finish_reason"] is None
+    assert failed["timing"]["model"]["calls_detail"][-1]["reasoning_tokens"] is None
     on_disk = json.loads((bad / "trajectory.json").read_text())
     assert on_disk["timing"]["enabled"] is True
+
+
+def test_live_logs_finish_reason_and_reasoning_tokens(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "LIVE", True)
+    monkeypatch.setattr(cli.policy, "EMPTY_TURN_RETRIES", 0)
+    reply = {
+        "role": "assistant",
+        "content": None,
+        "_finish_reason": "length",
+        "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 8192,
+            "total_tokens": 8292,
+            "completion_tokens_details": {"reasoning_tokens": 8000},
+        },
+    }
+
+    trajectory = cli.run_task(TASK, tmp_path, client=scripted(reply), ctx=CTX)
+
+    live_log = (tmp_path / "live.log").read_text()
+    assert "finish_reason=length" in live_log
+    assert "reasoning_tokens=8000" in live_log
+
+    events = [
+        json.loads(line) for line in (tmp_path / "live.jsonl").read_text().splitlines()
+    ]
+    replies = [event for event in events if event["event"] == "model_reply"]
+    assert len(replies) == 1
+    assert replies[0]["finish_reason"] == "length"
+    assert replies[0]["reasoning_tokens"] == 8000
+    for message in trajectory["messages"]:
+        assert "_finish_reason" not in message
+        assert "usage" not in message
+        assert "reasoning" not in json.dumps(message)
