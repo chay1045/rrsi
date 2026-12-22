@@ -16,17 +16,25 @@ and exits non-zero.
 Env: ``AGORA_DATA``, ``AGORA_INDEX``, ``AGORA_EMBEDDER``, ``AGORA_DOMAIN``,
 ``AGORA_MODEL``, ``OPENAI_BASE_URL``, ``OPENAI_API_KEY``, ``AGORA_RERANK``
 (the adapter's per-run pin), ``AGORA_REQUEST_RETRIES``,
-``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``, ``AGORA_TIMING`` (opt-in ``1``:
-stream replies to split prefill/decode and write a ``timing`` block; off by
-default). The adapter points
+``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``, ``AGORA_LIVE`` (opt-in ``1``:
+write ``live.log`` and ``live.jsonl`` with raw replies; off by default),
+``AGORA_TIMING`` (opt-in ``1``: stream replies to split prefill/decode and
+write a ``timing`` block; off by default). The adapter points
 ``OPENAI_BASE_URL`` at its policy proxy, so ``OPENAI_API_KEY`` is the
 per-episode proxy token, never the host policy key.
+
+Every episode writes a small bounded ``diagnostics`` block to
+``trajectory.json``: model reply count, ``finish_reason`` counts, last
+``finish_reason``, length/empty reply counts and reasoning token totals. With
+``AGORA_TIMING=1`` each model call detail and the summary timing also record
+``finish_reason`` and ``reasoning_tokens``. Reasoning text is never stored.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import signal
@@ -50,7 +58,45 @@ SEED = int(os.environ["AGORA_SEED"]) if os.environ.get("AGORA_SEED") else None
 RETRY_BASE_S = 2.0
 RETRY_MAX_S = 30.0
 TIMING_DETAIL_LIMIT = 150
+FINISH_REASON_LIMIT = 8
+FINISH_REASON_MAX_CHARS = 64
 _SLEEP = time.sleep
+
+
+def _finish_reason_key(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    return text[:FINISH_REASON_MAX_CHARS]
+
+
+def _record_finish_reason(counts: dict[str, int], reason) -> None:
+    key = _finish_reason_key(reason)
+    if key is None:
+        return
+    if key not in counts and len(counts) >= FINISH_REASON_LIMIT:
+        key = "other"
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _reasoning_tokens(usage) -> tuple[int, bool]:
+    if not isinstance(usage, dict):
+        return 0, False
+    details = usage.get("completion_tokens_details")
+    candidates = (
+        details.get("reasoning_tokens") if isinstance(details, dict) else None,
+        usage.get("reasoning_tokens"),
+    )
+    for value in candidates:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return max(0, value), True
+        if isinstance(value, float) and math.isfinite(value):
+            return max(0, int(value)), True
+    return 0, False
 
 
 def _retry_delay(attempt: int) -> float:
@@ -217,8 +263,10 @@ class _Live:
             )
             return (
                 f"[live] REPLY turn={f['turn']} elapsed={f['elapsed_s']}s "
+                f"finish_reason={f.get('finish_reason')} "
                 f"content={_clip(f.get('content'), 400)} calls=[{calls}] "
-                f"usage={f.get('usage')}"
+                f"usage={f.get('usage')} "
+                f"reasoning_tokens={f.get('reasoning_tokens')}"
             )
         if kind == "model_error":
             return f"[live] MODEL ERROR turn={f['turn']} {f['error']}"
@@ -276,6 +324,7 @@ def _read_stream(stream, started_at: float) -> tuple[dict, dict]:
     content: str | None = None
     calls: dict[int, dict] = {}
     usage: dict | None = None
+    finish_reason: str | None = None
     ttft_s: float | None = None
     try:
         for chunk in stream:
@@ -287,6 +336,9 @@ def _read_stream(stream, started_at: float) -> tuple[dict, dict]:
                 elif isinstance(chunk_usage, dict):
                     usage = dict(chunk_usage)
             for choice in getattr(chunk, "choices", None) or []:
+                reason = _finish_reason_key(getattr(choice, "finish_reason", None))
+                if reason is not None:
+                    finish_reason = reason
                 delta = getattr(choice, "delta", None)
                 if delta is None:
                     continue
@@ -343,6 +395,8 @@ def _read_stream(stream, started_at: float) -> tuple[dict, dict]:
         message["tool_calls"] = [calls[index] for index in sorted(calls)]
     if usage:
         message["usage"] = usage
+    if finish_reason is not None:
+        message["_finish_reason"] = finish_reason
     timing = {
         "wall_s": wall_s,
         "ttft_s": ttft_s,
@@ -440,7 +494,8 @@ def _client():
                 if timing_on and request.get("stream"):
                     message, call_timing = _read_stream(reply, started_at)
                 else:
-                    choice = reply.choices[0].message
+                    response_choice = reply.choices[0]
+                    choice = response_choice.message
                     # Only the OpenAI message fields: the reply is sent back on
                     # every turn.
                     message = {"role": "assistant", "content": choice.content}
@@ -450,6 +505,11 @@ def _client():
                         ]
                     if reply.usage:
                         message["usage"] = reply.usage.model_dump()
+                    reason = _finish_reason_key(
+                        getattr(response_choice, "finish_reason", None)
+                    )
+                    if reason is not None:
+                        message["_finish_reason"] = reason
                 break
             except Exception as exc:
                 stats["errors"].append(type(exc).__name__)
@@ -512,6 +572,7 @@ def _summarizer():
             "content": choice.message.content or "",
             "usage": reply.usage.model_dump() if reply.usage else {},
             "truncated": choice.finish_reason == "length",
+            "finish_reason": _finish_reason_key(choice.finish_reason),
         }
 
     return summarize
@@ -706,11 +767,22 @@ def run_task(
     usage_reports: list[dict] = []  # the error path has no graph state
     history: list[dict] = []  # the whole episode, unlike the compacted state
     seen: set = set()
+    diagnostics = {
+        "calls": 0,
+        "finish_reasons": {},
+        "last_finish_reason": None,
+        "length_replies": 0,
+        "empty_replies": 0,
+        "reasoning_tokens": 0,
+        "reasoning_reported_calls": 0,
+    }
     model_timing = (
         {
             "calls": 0,
             "prompt_tokens": 0,
             "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "reasoning_reported_calls": 0,
             "wall_s": 0.0,
             "ttft_s": 0.0,
             "decode_s": 0.0,
@@ -725,6 +797,10 @@ def run_task(
             "prompt_tokens": 0,
             "completion_tokens": 0,
             "wall_s": 0.0,
+            "reasoning_tokens": 0,
+            "reasoning_reported_calls": 0,
+            "finish_reasons": {},
+            "last_finish_reason": None,
         }
         if timing_on
         else None
@@ -783,6 +859,8 @@ def run_task(
                                 "decode_s": wall_s,
                                 "prompt_tokens": 0,
                                 "completion_tokens": 0,
+                                "finish_reason": None,
+                                "reasoning_tokens": None,
                             }
                         )
                 except Exception:  # observability must not mask the failure
@@ -790,12 +868,28 @@ def run_task(
             log("model_error", turn=turn, error=f"{type(exc).__name__}: {exc}")
             raise
         call_timing = reply.pop("_timing", None)
+        finish_reason = _finish_reason_key(reply.pop("_finish_reason", None))
         elapsed_s = time.monotonic() - request_started
         # Keep usage on the reply: graph._add_usage() reads it for the anchor
         # and the trajectory total, then removes it from the replayed message.
         report = reply.get("usage")
         if isinstance(report, dict) and report:
             usage_reports.append(dict(report))
+        reasoning_tokens, reasoning_reported = _reasoning_tokens(report)
+        empty = (
+            not reply.get("tool_calls") and not str(reply.get("content") or "").strip()
+        )
+        diagnostics["calls"] += 1
+        diagnostics["last_finish_reason"] = finish_reason
+        if finish_reason is not None:
+            _record_finish_reason(diagnostics["finish_reasons"], finish_reason)
+        if finish_reason == "length":
+            diagnostics["length_replies"] += 1
+        if empty:
+            diagnostics["empty_replies"] += 1
+        if reasoning_reported:
+            diagnostics["reasoning_tokens"] += reasoning_tokens
+            diagnostics["reasoning_reported_calls"] += 1
         if timing_on and model_timing is not None:
             if isinstance(call_timing, dict):
                 wall_s = max(_as_float(call_timing.get("wall_s")), elapsed_s)
@@ -820,6 +914,9 @@ def run_task(
             model_timing["calls"] += 1
             model_timing["prompt_tokens"] += prompt_tokens
             model_timing["completion_tokens"] += completion_tokens
+            if reasoning_reported:
+                model_timing["reasoning_tokens"] += reasoning_tokens
+                model_timing["reasoning_reported_calls"] += 1
             model_timing["wall_s"] += wall_s
             model_timing["ttft_s"] += ttft_s
             model_timing["decode_s"] += decode_s
@@ -832,15 +929,21 @@ def run_task(
                         "decode_s": decode_s,
                         "prompt_tokens": prompt_tokens,
                         "completion_tokens": completion_tokens,
+                        "finish_reason": finish_reason,
+                        "reasoning_tokens": (
+                            reasoning_tokens if reasoning_reported else None
+                        ),
                     }
                 )
         log(
             "model_reply",
             turn=turn,
             elapsed_s=round(elapsed_s, 3),
+            finish_reason=finish_reason,
             content=reply.get("content"),
             tool_calls=reply.get("tool_calls"),
             usage=report,
+            reasoning_tokens=reasoning_tokens if reasoning_reported else None,
         )
         history.append({key: value for key, value in reply.items() if key != "usage"})
         return reply
@@ -905,6 +1008,17 @@ def run_task(
                         summary_timing["completion_tokens"] += _as_int(
                             usage_dict.get("completion_tokens")
                         )
+                    summary_reasoning, summary_reported = _reasoning_tokens(usage_dict)
+                    if summary_reported:
+                        summary_timing["reasoning_tokens"] += summary_reasoning
+                        summary_timing["reasoning_reported_calls"] += 1
+                    if isinstance(result, dict):
+                        reason = _finish_reason_key(result.get("finish_reason"))
+                        summary_timing["last_finish_reason"] = reason
+                        if reason is not None:
+                            _record_finish_reason(
+                                summary_timing["finish_reasons"], reason
+                            )
                 except Exception:  # observability must not end an episode
                     pass
 
@@ -1020,6 +1134,7 @@ def run_task(
         "turns": turns,
         "wall_time_s": wall_time,
         "usage": usage,
+        "diagnostics": diagnostics,
         "retrieval": retrieval,
         "compactions": compactions,
         "token_drift": drift,
