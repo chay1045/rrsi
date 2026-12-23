@@ -8,6 +8,7 @@ message``. Token usage is per reply and must add up to the endpoint's report.
 
 import json
 import os
+import subprocess
 
 import pytest
 import sys
@@ -337,6 +338,64 @@ def test_compaction_does_not_shorten_the_trajectory(tmp_path, monkeypatch):
     assert [len(c["output"]) for c in trajectory["tool_calls"]] == [900] * 4 + [16]
     assert [m["role"] for m in trajectory["messages"]].count("tool") == 5
     assert trajectory["usage"]["total_tokens"] == 5 + 3 * len(trajectory["compactions"])
+    for event in trajectory["compactions"]:
+        assert isinstance(event["summary_wall_s"], float)
+        assert event["summary_wall_s"] >= 0.0
+        assert event["failure_cause"] is None
+    assert (tmp_path / "answer.txt").read_text() == "10.37 pp\n"
+
+
+def test_compaction_event_records_failure_cause_and_wall_without_timing(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("AGORA_TIMING", raising=False)
+    monkeypatch.setattr(cli.policy, "MAX_TURNS", 6)
+    monkeypatch.setattr(cli.policy, "FINAL_TURNS", 0)
+    monkeypatch.setattr(cli.policy, "CONTEXT_TOKENS", 3000)
+    monkeypatch.setattr(cli.policy, "KEEP_RECENT_TOKENS", 400)
+    monkeypatch.setattr(cli.policy, "CHARS_PER_TOKEN", 1.0)
+    monkeypatch.setattr(
+        cli.tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
+    monkeypatch.setattr(cli.tools, "dispatch", lambda name, args, ctx: "x" * 900)
+
+    class APITimeoutError(Exception):
+        pass
+
+    def summarize(request):
+        raise APITimeoutError("Request timed out.")
+
+    replies = [
+        {**call("grep", {"pattern": "m"}, f"c{i}"), "usage": {"total_tokens": 1}}
+        for i in range(4)
+    ]
+    replies.append(
+        {**call("answer", {"value": "10.37 pp"}, "c9"), "usage": {"total_tokens": 1}}
+    )
+    trajectory = cli.run_task(
+        TASK,
+        tmp_path,
+        client=scripted(*replies),
+        ctx=CTX,
+        summarize=summarize,
+    )
+
+    assert trajectory["compactions"]
+    for event in trajectory["compactions"]:
+        assert event["fallback"] is True
+        assert event["failure_cause"] == "timeout"
+        assert event["error"].startswith("APITimeoutError")
+        assert isinstance(event["summary_wall_s"], float)
+        assert event["summary_wall_s"] >= 0.0
+    assert trajectory["status"] == "ok"
+    assert trajectory["answered"] is True
     assert (tmp_path / "answer.txt").read_text() == "10.37 pp\n"
 
 
@@ -785,7 +844,7 @@ def test_summarizer_has_no_tools_and_keeps_thinking_on(monkeypatch):
 
     _fake_endpoint(monkeypatch, Completions())
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
-    monkeypatch.delenv("AGORA_SUMMARY_REASONING_EFFORT", raising=False)
+    monkeypatch.setattr(cli.policy, "SUMMARY_REASONING_EFFORT", None)
 
     result = cli._summarizer()("compress this")
 
@@ -801,7 +860,36 @@ def test_summarizer_has_no_tools_and_keeps_thinking_on(monkeypatch):
     assert "tools" not in requests[0]
     assert requests[0]["temperature"] == 0.0
     assert requests[0]["max_tokens"] == cli.policy.SUMMARY_MAX_TOKENS
+    assert requests[0]["timeout"] == cli.SUMMARY_TIMEOUT_S
     assert "extra_body" not in requests[0]
+
+
+def test_summary_timeout_default_and_override():
+    def read(override=None):
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key != "AGORA_SUMMARY_TIMEOUT_S"
+        }
+        if override is not None:
+            env["AGORA_SUMMARY_TIMEOUT_S"] = override
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json, cli; print(json.dumps(cli.SUMMARY_TIMEOUT_S))",
+            ],
+            cwd=AGORA,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert read() == 900.0
+    assert read("12.5") == 12.5
+    assert read("0.2") == 1.0
 
 
 def test_summarizer_flags_a_truncated_checkpoint(monkeypatch):
@@ -827,13 +915,119 @@ def test_summarizer_passes_the_effort_override(monkeypatch):
 
     _fake_endpoint(monkeypatch, Completions())
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
-    monkeypatch.setenv("AGORA_SUMMARY_REASONING_EFFORT", "none")
+    monkeypatch.setattr(cli.policy, "SUMMARY_REASONING_EFFORT", "none")
 
     cli._summarizer()("compress")
 
     assert requests[0]["extra_body"] == {
         "chat_template_kwargs": {"reasoning_effort": "none"}
     }
+    assert requests[0]["timeout"] == cli.SUMMARY_TIMEOUT_S
+
+
+def test_summarizer_retries_a_timeout_once_then_succeeds(monkeypatch):
+    import openai
+
+    class Timeout(Exception):
+        pass
+
+    calls = []
+    sleeps = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise Timeout("timed out")
+            return _reply("checkpoint")
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(openai, "APITimeoutError", Timeout)
+    monkeypatch.setattr(cli, "_SLEEP", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+
+    result = cli._summarizer()("compress this")
+
+    assert result["content"] == "checkpoint"
+    assert len(calls) == 2
+    assert calls[0]["timeout"] == cli.SUMMARY_TIMEOUT_S
+    assert calls[1]["timeout"] == cli.SUMMARY_TIMEOUT_S
+    assert len(sleeps) == 1
+
+
+def test_summarizer_retries_a_transient_error_only_once(monkeypatch):
+    import openai
+
+    class Timeout(Exception):
+        pass
+
+    calls = []
+    sleeps = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            raise Timeout("no reply")
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(openai, "APITimeoutError", Timeout)
+    monkeypatch.setattr(cli, "_SLEEP", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+
+    with pytest.raises(Timeout):
+        cli._summarizer()("compress")
+
+    assert cli.SUMMARY_RETRIES == 1
+    assert len(calls) == cli.SUMMARY_RETRIES + 1 == 2
+    assert len(sleeps) == 1
+
+
+def test_summarizer_retries_a_500_once(monkeypatch):
+    class ServerError(Exception):
+        status_code = 500
+
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise ServerError("upstream failed")
+            return _reply("checkpoint")
+
+    _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(cli, "_SLEEP", lambda _: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+
+    result = cli._summarizer()("compress")
+
+    assert result["content"] == "checkpoint"
+    assert len(calls) == 2
+    assert calls[0]["timeout"] == cli.SUMMARY_TIMEOUT_S
+
+
+def test_summarizer_does_not_retry_a_400(monkeypatch):
+    class BadRequest(Exception):
+        status_code = 400
+
+    calls = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            raise BadRequest("bad request")
+
+    openai = _fake_endpoint(monkeypatch, Completions())
+    monkeypatch.setattr(openai, "BadRequestError", BadRequest)
+    monkeypatch.setattr(openai, "UnprocessableEntityError", BadRequest)
+    monkeypatch.setattr(cli.policy, "SUMMARY_REASONING_EFFORT", None)
+    monkeypatch.setattr(cli, "_SLEEP", lambda _: pytest.fail("should not sleep"))
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+
+    with pytest.raises(BadRequest):
+        cli._summarizer()("compress")
+
+    assert len(calls) == 1
 
 
 def test_timing_streams_and_splits_ttft_from_decode(monkeypatch):

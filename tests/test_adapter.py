@@ -566,10 +566,12 @@ def test_env_args_forward_the_policy_budget(monkeypatch):
 def test_env_args_forward_the_retry_policy(monkeypatch):
     monkeypatch.setenv("AGORA_REQUEST_RETRIES", "2")
     monkeypatch.setenv("AGORA_REQUEST_TIMEOUT_S", "120")
+    monkeypatch.setenv("AGORA_SUMMARY_TIMEOUT_S", "900")
     monkeypatch.setenv("AGORA_SEED", "7")
     args = ADAPTER._env_args()
     assert "AGORA_REQUEST_RETRIES=2" in args
     assert "AGORA_REQUEST_TIMEOUT_S=120" in args
+    assert "AGORA_SUMMARY_TIMEOUT_S=900" in args
     assert "AGORA_SEED=7" in args
 
 
@@ -589,11 +591,30 @@ def test_env_args_omit_unset_policy_budget(monkeypatch):
     monkeypatch.delenv("AGORA_CONTEXT_WINDOW", raising=False)
     monkeypatch.delenv("AGORA_SUMMARY_REASONING_EFFORT", raising=False)
     monkeypatch.delenv("AGORA_SUMMARY_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("AGORA_SUMMARY_TIMEOUT_S", raising=False)
     args = ADAPTER._env_args()
     assert not any(arg.startswith("AGORA_TEMPERATURE=") for arg in args)
     assert not any(arg.startswith("AGORA_CONTEXT_WINDOW=") for arg in args)
     assert not any(arg.startswith("AGORA_SUMMARY_REASONING_EFFORT=") for arg in args)
     assert not any(arg.startswith("AGORA_SUMMARY_MAX_TOKENS=") for arg in args)
+    assert not any(arg.startswith("AGORA_SUMMARY_TIMEOUT_S=") for arg in args)
+
+
+def test_proxy_timeout_covers_summary_timeout(monkeypatch):
+    monkeypatch.delenv("AGORA_REQUEST_TIMEOUT_S", raising=False)
+    monkeypatch.delenv("AGORA_SUMMARY_TIMEOUT_S", raising=False)
+    assert ADAPTER._proxy_timeout() == 960.0
+
+    monkeypatch.setenv("AGORA_REQUEST_TIMEOUT_S", "120")
+    assert ADAPTER._proxy_timeout() == 960.0
+
+    monkeypatch.setenv("AGORA_REQUEST_TIMEOUT_S", "600")
+    monkeypatch.setenv("AGORA_SUMMARY_TIMEOUT_S", "120")
+    assert ADAPTER._proxy_timeout() == 660.0
+
+    monkeypatch.delenv("AGORA_REQUEST_TIMEOUT_S", raising=False)
+    monkeypatch.setenv("AGORA_SUMMARY_TIMEOUT_S", "invalid")
+    assert ADAPTER._proxy_timeout() == 960.0
 
 
 def test_task_timeout_default_and_override(monkeypatch):
@@ -657,4 +678,9 @@ def test_component_signals_map_every_diff_family():
     }
     for expected, diff in cases.items():
         assert normalize(None, diff, DOMAIN.component_signals) == expected
+    for diff in (
+        "+\tSUMMARY_REASONING_EFFORT = 'none'\n",
+        "+\tSUMMARY_TIMEOUT_S = 900\n",
+    ):
+        assert normalize(None, diff, DOMAIN.component_signals) == "context_mgmt"
     assert set(cases) <= set(K)

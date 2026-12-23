@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -136,6 +137,17 @@ def _add_usage(usage: dict, reply: dict) -> dict:
     return sum_usage(dict(usage or {}), reply.pop("usage", None))
 
 
+def _summary_failure_cause(exc: Exception) -> str:
+    """Machine-readable cause for a failed summary; no client import."""
+    if (
+        isinstance(exc, TimeoutError)
+        or "Timeout" in type(exc).__name__
+        or getattr(exc, "status_code", None) == 504
+    ):
+        return "timeout"
+    return "error"
+
+
 def _exact_tokens(
     count, messages: list[dict], specs: list[dict] | None = None
 ) -> int | None:
@@ -216,8 +228,11 @@ def build(
         }
         update: dict = {}
         text, summary_usage, error = "", {}, None
+        failure_cause: str | None = None
+        summary_wall_s = 0.0
         if summarize is None:
             error = "summary unavailable"
+            failure_cause = "error"
         else:
             try:
                 task = state.get("task") or str(
@@ -263,7 +278,11 @@ def build(
                 event["dropped_unsummarized"] = dropped
                 event["summary_prompt_tokens"] = summary_tokens
                 event["summary_exact"] = summary_exact
-                result = summarize(request)
+                started = time.monotonic()
+                try:
+                    result = summarize(request)
+                finally:
+                    summary_wall_s = round(time.monotonic() - started, 3)
                 if isinstance(result, str):
                     result = {"content": result}
                 result = result or {}
@@ -271,10 +290,15 @@ def build(
                 summary_usage = dict(result.get("usage") or {})
                 if result.get("truncated"):
                     error = "summary reached the output limit"
+                    failure_cause = "length"
                 elif not text:
                     error = "summary was empty"
+                    failure_cause = "empty"
             except Exception as exc:  # a failed summary must not end the episode
                 error = f"{type(exc).__name__}: {exc}"
+                failure_cause = _summary_failure_cause(exc)
+        event["summary_wall_s"] = summary_wall_s
+        event["failure_cause"] = failure_cause
         if error:
             messages = context.without_older(messages, cut)
             event["fallback"] = True

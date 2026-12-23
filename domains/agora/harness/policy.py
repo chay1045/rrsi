@@ -79,12 +79,23 @@ CONTEXT_FRACTION = 0.85
 CONTEXT_TOKENS = int(CONTEXT_WINDOW * CONTEXT_FRACTION)
 KEEP_RECENT_TOKENS = 20000  # pi's default; 4-8 turns of this workload
 
-# The summary is one call over the dropped history. Thinking stays on: pi
-# forwards the session's thinking level to its summarization call. The cap
-# covers reasoning plus the checkpoint, and a response that hits it is treated
-# as a failed summary, because a truncated checkpoint is worse than none.
-# Lower it for a cloud model whose output limit is 8k.
-SUMMARY_MAX_TOKENS = int(os.environ.get("AGORA_SUMMARY_MAX_TOKENS", "16384"))
+# The summary is one call over the dropped history. Thinking stays on unless
+# the effort knob below is set: pi forwards the session's thinking level to its
+# summarization call. The cap covers reasoning plus the checkpoint, and a
+# response that hits it is treated as a failed summary, because a truncated
+# checkpoint is worse than none. 32768 keeps the summary input limit at
+# CONTEXT_WINDOW - 32768 - 4096 = 225280; the worst base15 prompt is 205703
+# tokens, 19577 below that limit. Lower it for a cloud model whose output
+# limit is 8k.
+SUMMARY_MAX_TOKENS = int(os.environ.get("AGORA_SUMMARY_MAX_TOKENS", "32768"))
+# Summary reasoning effort: "" leaves the model default (0.9); "none" or "low"
+# sends an override. Issue #52 replay on 16 base15 summary prompts: none 6/16
+# success (median 559 s), low 15/16 (median 212 s), unset 6/16 (median 591 s).
+SUMMARY_REASONING_EFFORT_DEFAULT = "low"
+SUMMARY_REASONING_EFFORT = (
+    os.environ.get("AGORA_SUMMARY_REASONING_EFFORT", SUMMARY_REASONING_EFFORT_DEFAULT)
+    or None
+)
 NOTES_CHARS = 12000  # notes.md inserted verbatim into the summary input
 
 # Fallback when the endpoint has not reported prompt_tokens yet. The smoke

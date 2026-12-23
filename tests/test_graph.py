@@ -729,6 +729,8 @@ def test_budget_compacts_older_turns_into_one_summary(monkeypatch):
     assert requests and "x" * 900 in requests[0]
     event = state["compactions"][0]
     assert event["fallback"] is False
+    assert event["failure_cause"] is None
+    assert event["summary_wall_s"] >= 0.0
     assert event["before_exact"] is False
     assert event["after_exact"] is False
     assert event["summary_exact"] is False
@@ -851,11 +853,104 @@ def test_failed_summary_falls_back_and_keeps_the_episode_alive(monkeypatch):
 
     event = state["compactions"][0]
     assert event["fallback"] is True
+    assert event["failure_cause"] == "length"
+    assert event["summary_wall_s"] >= 0.0
     assert "output limit" in event["error"]
     assert not any(
         context.SUMMARY_PREFIX in str(m.get("content")) for m in state["messages"]
     )
     assert state["answer"] == "1"
+
+
+def _compaction_run(monkeypatch, summarize):
+    monkeypatch.setattr(policy, "MAX_TURNS", 8)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 0)
+    monkeypatch.setattr(policy, "CONTEXT_TOKENS", 3000)
+    monkeypatch.setattr(policy, "KEEP_RECENT_TOKENS", 400)
+    monkeypatch.setattr(policy, "CHARS_PER_TOKEN", 1.0)
+    monkeypatch.setattr(
+        tools,
+        "SPECS",
+        [
+            {
+                "type": "function",
+                "function": {"name": "grep", "description": "", "parameters": {}},
+            }
+        ],
+    )
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "x" * 900)
+    replies = [call("grep", {"pattern": f"q{i}"}, f"c{i}") for i in range(5)]
+    replies.append(call("answer", {"value": "1"}, "c9"))
+    return graph.run("q", scripted(*replies), CTX, summarize=summarize)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError("timed out"),
+        type("APITimeoutError", (Exception,), {})("Request timed out."),
+        type("ResponseError", (Exception,), {"status_code": 504})("gateway"),
+    ],
+)
+def test_summary_timeout_falls_back_with_timeout_cause(monkeypatch, exc):
+    def summarize(request):
+        raise exc
+
+    state = _compaction_run(monkeypatch, summarize)
+    event = state["compactions"][0]
+    assert event["fallback"] is True
+    assert event["failure_cause"] == "timeout"
+    assert type(exc).__name__ in event["error"]
+    assert event["summary_wall_s"] >= 0.0
+    assert state["answer"] == "1"
+
+
+def test_summary_error_falls_back_with_error_cause(monkeypatch):
+    def summarize(request):
+        raise RuntimeError("boom")
+
+    state = _compaction_run(monkeypatch, summarize)
+    event = state["compactions"][0]
+    assert event["fallback"] is True
+    assert event["failure_cause"] == "error"
+    assert "RuntimeError: boom" in event["error"]
+    assert event["summary_wall_s"] >= 0.0
+    assert state["answer"] == "1"
+
+
+def test_empty_summary_falls_back_with_empty_cause(monkeypatch):
+    state = _compaction_run(monkeypatch, lambda request: {"content": "   "})
+    event = state["compactions"][0]
+    assert event["fallback"] is True
+    assert event["failure_cause"] == "empty"
+    assert event["error"] == "summary was empty"
+    assert state["answer"] == "1"
+
+
+def test_unavailable_summarizer_records_error_cause(monkeypatch):
+    state = _compaction_run(monkeypatch, None)
+    event = state["compactions"][0]
+    assert event["fallback"] is True
+    assert event["failure_cause"] == "error"
+    assert event["error"] == "summary unavailable"
+    assert event["summary_wall_s"] == 0.0
+    assert state["answer"] == "1"
+
+
+def test_summary_wall_time_is_measured(monkeypatch):
+    clock = iter([100.0, 101.250])
+
+    class FakeTime:
+        @staticmethod
+        def monotonic():
+            return next(clock, 101.250)
+
+    monkeypatch.setattr(graph, "time", FakeTime)
+    state = _compaction_run(monkeypatch, lambda request: {"content": "ok"})
+    event = state["compactions"][0]
+    assert event["fallback"] is False
+    assert event["failure_cause"] is None
+    assert event["summary_wall_s"] == 1.25
 
 
 def test_read_file_stays_inside_the_domain_docs(tmp_path):

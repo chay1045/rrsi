@@ -16,7 +16,8 @@ and exits non-zero.
 Env: ``AGORA_DATA``, ``AGORA_INDEX``, ``AGORA_EMBEDDER``, ``AGORA_DOMAIN``,
 ``AGORA_MODEL``, ``OPENAI_BASE_URL``, ``OPENAI_API_KEY``, ``AGORA_RERANK``
 (the adapter's per-run pin), ``AGORA_REQUEST_RETRIES``,
-``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SEED``, ``AGORA_LIVE`` (opt-in ``1``:
+``AGORA_REQUEST_TIMEOUT_S``, ``AGORA_SUMMARY_REASONING_EFFORT``,
+``AGORA_SUMMARY_TIMEOUT_S``, ``AGORA_SEED``, ``AGORA_LIVE`` (opt-in ``1``:
 write ``live.log`` and ``live.jsonl`` with raw replies; off by default),
 ``AGORA_TIMING`` (opt-in ``1``: stream replies to split prefill/decode and
 write a ``timing`` block; off by default). The adapter points
@@ -54,6 +55,8 @@ LIVE = os.environ.get("AGORA_LIVE") == "1"
 # The timeout is per request, not per episode; the adapter still caps the task.
 REQUEST_RETRIES = max(0, int(os.environ.get("AGORA_REQUEST_RETRIES", "3")))
 REQUEST_TIMEOUT_S = max(1.0, float(os.environ.get("AGORA_REQUEST_TIMEOUT_S", "600")))
+SUMMARY_TIMEOUT_S = max(1.0, float(os.environ.get("AGORA_SUMMARY_TIMEOUT_S", "900")))
+SUMMARY_RETRIES = 1  # one transient retry; fixed, not an env knob
 SEED = int(os.environ["AGORA_SEED"]) if os.environ.get("AGORA_SEED") else None
 RETRY_BASE_S = 2.0
 RETRY_MAX_S = 30.0
@@ -532,8 +535,9 @@ def _summarizer():
     pi forwards its session thinking level to the summarization call for the
     same reason. ``AGORA_SUMMARY_REASONING_EFFORT`` can lower or disable it for
     speed. That flag is a vLLM template kwarg, so a rejected request retries
-    without it, like tool_choice does.
+    without it, like tool_choice does. A transient failure retries once.
     """
+    import openai
     from openai import BadRequestError, OpenAI, UnprocessableEntityError
 
     endpoint = OpenAI(
@@ -541,7 +545,18 @@ def _summarizer():
         api_key=os.environ.get("OPENAI_API_KEY") or "dummy",
         max_retries=0,
     )
-    effort = os.environ.get("AGORA_SUMMARY_REASONING_EFFORT")
+    effort = policy.SUMMARY_REASONING_EFFORT
+
+    def create(call: dict):
+        for attempt in range(SUMMARY_RETRIES + 1):
+            try:
+                return endpoint.chat.completions.create(
+                    **call, timeout=SUMMARY_TIMEOUT_S
+                )
+            except Exception as exc:
+                if attempt >= SUMMARY_RETRIES or not _transient(exc, openai):
+                    raise
+                _SLEEP(_retry_delay(attempt))
 
     def summarize(request: str) -> dict:
         call = {
@@ -554,7 +569,7 @@ def _summarizer():
             # vLLM extension; the OpenAI SDK sends it under extra_body.
             call["extra_body"] = {"chat_template_kwargs": {"reasoning_effort": effort}}
         try:
-            reply = endpoint.chat.completions.create(**call, timeout=REQUEST_TIMEOUT_S)
+            reply = create(call)
         except (BadRequestError, UnprocessableEntityError) as exc:
             if "extra_body" not in call:
                 raise
@@ -564,7 +579,7 @@ def _summarizer():
                 file=sys.stderr,
             )
             del call["extra_body"]
-            reply = endpoint.chat.completions.create(**call, timeout=REQUEST_TIMEOUT_S)
+            reply = create(call)
         choice = reply.choices[0]
         # A checkpoint cut at the output cap omits its newest findings, so the
         # harness treats it as a failed summary and falls back.
