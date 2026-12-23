@@ -47,8 +47,9 @@ FINAL_ANSWER_NUDGE = (
 TEMPERATURE = float(os.environ.get("AGORA_TEMPERATURE", "0.6"))
 MAX_TOKENS = 8192  # 1024 cut the reasoning short; 4096 was never
 # saturated, 8192 gives a hard reasoning turn more room.
-EMPTY_TURN_RETRIES = 2  # bounded re-prompts when an assistant turn has no content
-# and no tool call, instead of ending the episode
+EMPTY_TURN_RETRIES = 3  # bounded consecutive re-prompts when an assistant
+# turn has no content and no tool call, instead of ending the episode; the
+# count resets after any reply with content or a tool call
 EMPTY_TURN_NUDGE = (
     "Your last reply was empty. Call one tool now. "
     "If you have the final value, call answer."

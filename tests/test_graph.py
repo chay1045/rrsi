@@ -208,7 +208,7 @@ def test_empty_turn_is_nudged_then_recovers():
     state = graph.run("q", client, CTX)
     assert state["answer"] == "7"
     assert state["turns"] == 2
-    assert state["empty_retries"] == 1
+    assert state["empty_retries"] == 0
     assert any(
         message["role"] == "user" and message["content"] == policy.EMPTY_TURN_NUDGE
         for message in client.calls[1]
@@ -221,16 +221,60 @@ def test_whitespace_reply_is_an_empty_turn():
     )
     state = graph.run("q", client, CTX)
     assert state["answer"] == "8"
-    assert state["empty_retries"] == 1
+    assert state["empty_retries"] == 0
 
 
-def test_empty_turns_stop_after_the_retry_bound(monkeypatch):
-    monkeypatch.setattr(policy, "EMPTY_TURN_RETRIES", 2)
+def test_empty_turns_stop_after_the_retry_bound():
+    assert policy.EMPTY_TURN_RETRIES == 3
     client = scripted(*[{"role": "assistant", "content": None} for _ in range(5)])
     state = graph.run("q", client, CTX)
     assert state["answered"] is False
-    assert state["turns"] == 3
-    assert len(client.calls) == 3
+    assert state["turns"] == 4
+    assert state["empty_retries"] == 3
+    assert len(client.calls) == 4
+
+
+def test_separated_empty_replies_recover_after_a_productive_turn(monkeypatch):
+    monkeypatch.setattr(policy, "EMPTY_TURN_RETRIES", 1)
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
+    client = scripted(
+        {"role": "assistant", "content": None},
+        call("grep", {"pattern": "x"}, "c1"),
+        {"role": "assistant", "content": None},
+        call("answer", {"value": "9"}, "c2"),
+    )
+    state = graph.run("q", client, CTX)
+    assert state["answer"] == "9"
+    assert state["turns"] == 4
+    assert state["empty_retries"] == 0
+    assert all(
+        any(message.get("content") == policy.EMPTY_TURN_NUDGE for message in request)
+        for request in (client.calls[1], client.calls[3])
+    )
+
+
+def test_four_separated_empty_replies_continue_at_the_default_bound(monkeypatch):
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "ok")
+    replies = []
+    for i in range(4):
+        replies.append({"role": "assistant", "content": None})
+        replies.append(call("grep", {"pattern": f"q{i}"}, f"c{i}"))
+    replies.append(call("answer", {"value": "1"}, "c9"))
+    state = graph.run("q", scripted(*replies), CTX)
+    assert state["answered"] is True
+    assert state["turns"] == 9
+    assert state["empty_retries"] == 0
+
+
+def test_content_reply_resets_empty_retries():
+    client = scripted(
+        {"role": "assistant", "content": None},
+        {"role": "assistant", "content": " 42 "},
+    )
+    state = graph.run("q", client, CTX)
+    assert state["answered"] is False
+    assert state["turns"] == 2
+    assert state["empty_retries"] == 0
 
 
 def test_empty_turn_at_the_turn_cap_does_not_retry(monkeypatch):
