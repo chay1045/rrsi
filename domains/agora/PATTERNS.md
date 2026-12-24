@@ -121,6 +121,13 @@ checkable action, not motivational text.
 
 ## P4. Grep output floods the context
 
+**Status:** as of issue #52 `policy.SUMMARY_MAX_TOKENS` is 32768 and the summary
+reasoning-effort default is `low` (`policy.SUMMARY_REASONING_EFFORT_DEFAULT`,
+chosen by the issue #52 replay measurement). The summary call has a separate
+900-second timeout with one transient retry, and every compaction event records
+`summary_wall_s` and `failure_cause` (`length`/`timeout`/`empty`/`error`, `null`
+on success).
+
 **Mechanism.** `grep` caps the number of matching lines, not the number of
 characters. One long line or forty long lines can consume a large share of the
 prompt in a single result. The old trimmer dropped the oldest tool blocks, which

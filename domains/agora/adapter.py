@@ -184,13 +184,18 @@ TASK_TIMEOUT_S = _task_timeout()
 
 
 def _proxy_timeout() -> float:
-    """Upstream budget: the per-request policy timeout plus 60 s."""
-    raw = os.environ.get("AGORA_REQUEST_TIMEOUT_S")
+    """Upstream budget: the larger summary/request timeout plus 60 s."""
+    raw_request = os.environ.get("AGORA_REQUEST_TIMEOUT_S")
     try:
-        base = float(raw) if raw is not None else 600.0
+        request_s = float(raw_request) if raw_request is not None else 600.0
     except ValueError:
-        base = 600.0
-    return base + 60.0
+        request_s = 600.0
+    raw_summary = os.environ.get("AGORA_SUMMARY_TIMEOUT_S")
+    try:
+        summary_s = float(raw_summary) if raw_summary is not None else 900.0
+    except ValueError:
+        summary_s = 900.0
+    return max(request_s, summary_s) + 60.0
 
 
 @dataclass(frozen=True)
@@ -349,6 +354,7 @@ def _env_args() -> list[str]:
         "AGORA_CONTEXT_WINDOW",
         "AGORA_SUMMARY_MAX_TOKENS",
         "AGORA_SUMMARY_REASONING_EFFORT",
+        "AGORA_SUMMARY_TIMEOUT_S",
         "AGORA_REQUEST_RETRIES",
         "AGORA_REQUEST_TIMEOUT_S",
         "AGORA_SEED",
@@ -597,6 +603,8 @@ class AgoraDomain(Domain):
                 r"CONTEXT_WINDOW",
                 r"KEEP_RECENT_TOKENS",
                 r"SUMMARY_MAX_TOKENS",
+                r"SUMMARY_REASONING_EFFORT",
+                r"SUMMARY_TIMEOUT_S",
             ],
         ),
         (

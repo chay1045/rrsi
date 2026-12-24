@@ -29,6 +29,9 @@ The episode output directory contains:
   - `timing.summary` (only with `AGORA_TIMING=1`) has summary call
     `finish_reasons`, `last_finish_reason`, `reasoning_tokens` and
     `reasoning_reported_calls`.
+  - every `compactions` event records `summary_wall_s` and `failure_cause`
+    (`length`/`timeout`/`empty`/`error`, `null` on success), even with
+    `AGORA_TIMING=0`.
 
 A `finish_reason` of `length` on an empty reply shows the model used the whole
 completion budget (for example on reasoning).
