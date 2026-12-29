@@ -1,5 +1,6 @@
 """Issue #21: the temperature and context budget environment overrides.
 
+Also asserts the default policy knobs, including ``MAX_TOKENS`` (issue #53).
 The defaults are the local H0 values. A cloud run exports the variables on the
 host; the adapter forwards them into the sandbox, so a fresh import of
 ``harness.policy`` must see the override. Each case runs in a subprocess so a
@@ -26,7 +27,8 @@ READ = (
     "from harness import policy\n"
     "print(json.dumps([policy.TEMPERATURE, policy.CONTEXT_WINDOW,"
     " policy.CONTEXT_TOKENS, policy.KEEP_RECENT_TOKENS,"
-    " policy.SUMMARY_MAX_TOKENS, policy.SUMMARY_REASONING_EFFORT]))"
+    " policy.SUMMARY_MAX_TOKENS, policy.SUMMARY_REASONING_EFFORT,"
+    " policy.MAX_TOKENS]))"
 )
 
 
@@ -41,13 +43,13 @@ def _read(**overrides: str) -> list:
 
 
 def test_defaults_are_0_6_and_the_local_window():
-    assert _read() == [0.6, 262144, 222822, 20000, 32768, "low"]
+    assert _read() == [0.6, 262144, 222822, 20000, 32768, "low", 12288]
 
 
 def test_env_overrides_are_used():
     values = _read(AGORA_TEMPERATURE="0.3", AGORA_CONTEXT_WINDOW="131072")
     # 85% of 131072, and the keep/summary defaults are unchanged.
-    assert values == [0.3, 131072, 111411, 20000, 32768, "low"]
+    assert values == [0.3, 131072, 111411, 20000, 32768, "low", 12288]
 
 
 def test_summary_cap_override():
