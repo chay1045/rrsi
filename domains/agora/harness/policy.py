@@ -45,8 +45,10 @@ FINAL_ANSWER_NUDGE = (
 # Agora's official setting is 1.0; the local and cloud runs use 0.6. cli.py
 # passes this and MAX_TOKENS to the endpoint when it wraps the client.
 TEMPERATURE = float(os.environ.get("AGORA_TEMPERATURE", "0.6"))
-MAX_TOKENS = 8192  # 1024 cut the reasoning short; 4096 was never
-# saturated, 8192 gives a hard reasoning turn more room.
+MAX_TOKENS = 12288  # 1024 cut the reasoning short; 4096 was never
+# saturated, 8192 was fully spent on reasoning in hard turns (#50/#51/#53);
+# 12288 adds room and fits two episodes in the KV cache at the 222,822
+# trigger.
 EMPTY_TURN_RETRIES = 3  # bounded consecutive re-prompts when an assistant
 # turn has no content and no tool call, instead of ending the episode; the
 # count resets after any reply with content or a tool call
