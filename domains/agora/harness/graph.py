@@ -23,7 +23,12 @@ is enforced with ``tool_choice`` and one nudge that states the calls left.
 Repeat detection keys on evidence, not arguments. A call is a repeat only when
 the same call returned the same result and no call in between returned a
 different result. The repeat nudge is sent once per call key and is not stored
-in the history, so later turns do not replay it.
+in the history, so later turns do not replay it. A no-progress streak forces
+the final phase: ``policy.IDENTICAL_RESULT_LIMIT`` consecutive calls with the
+same result hash or ``policy.NO_NEW_RESULT_LIMIT`` consecutive calls whose
+result hash was already seen set ``forced_final``. A new result hash resets
+``no_new_result_streak`` and restarts ``identical_streak`` at 1, and the
+episode stays bounded by ``policy.MAX_TURNS``.
 """
 
 from __future__ import annotations
@@ -46,6 +51,11 @@ class State(TypedDict, total=False):
     final_nudged: bool
     recent_calls: list[dict]
     repeat_nudged: str | None
+    last_result: str | None
+    identical_streak: int
+    no_new_result_streak: int
+    seen_results: list[str]
+    forced_final: bool
     answer: str
     answered: bool
     usage: dict
@@ -114,6 +124,32 @@ def _no_progress_nudge(state: State) -> str | None:
     return policy.REPEAT_NUDGE
 
 
+def _record_result(progress: dict, result_hash: str) -> dict:
+    """Streak update for one non-answer tool result."""
+    seen = list(progress.get("seen_results") or [])
+    last = progress.get("last_result")
+    identical = (
+        int(progress.get("identical_streak") or 0) + 1 if last == result_hash else 1
+    )
+    if result_hash in seen:
+        no_new = int(progress.get("no_new_result_streak") or 0) + 1
+    else:
+        no_new = 0
+        seen.append(result_hash)
+    update = {
+        "last_result": result_hash,
+        "identical_streak": identical,
+        "no_new_result_streak": no_new,
+        "seen_results": seen,
+    }
+    if (
+        identical >= policy.IDENTICAL_RESULT_LIMIT
+        or no_new >= policy.NO_NEW_RESULT_LIMIT
+    ):
+        update["forced_final"] = True
+    return update
+
+
 def _empty_reply(message: dict) -> bool:
     """A reply with no content and no tool call cannot advance the episode."""
     return (
@@ -172,7 +208,9 @@ def _anchor(messages: list[dict], specs: list[dict], usage: dict | None) -> dict
 
 
 def _final_phase(state: State) -> bool:
-    """The bounded last turns: the client may only submit an answer."""
+    """The bounded last turns, or the forced final phase after no progress."""
+    if state.get("forced_final"):
+        return True
     return (
         policy.FINAL_TURNS > 0
         and state["turns"] >= policy.MAX_TURNS - policy.FINAL_TURNS
@@ -331,6 +369,7 @@ def build(
         ephemeral = None
         force = None
         if _final_phase(state):
+            # The final phase: the turn deadline or a forced no-progress streak.
             if state["turns"] >= policy.MAX_TURNS - 1:
                 # The last allowed call: commit. The tool list stays the same;
                 # tool_choice is what revokes every route except answer.
@@ -396,6 +435,13 @@ def build(
         results = []
         answer = state.get("answer")
         recent = list(state.get("recent_calls") or [])
+        progress = {
+            "last_result": state.get("last_result"),
+            "identical_streak": state.get("identical_streak", 0),
+            "no_new_result_streak": state.get("no_new_result_streak", 0),
+            "seen_results": list(state.get("seen_results") or []),
+            "forced_final": bool(state.get("forced_final")),
+        }
         for call in call_message.get("tool_calls") or []:
             name = call["function"]["name"]
             arguments = call["function"].get("arguments")
@@ -415,14 +461,16 @@ def build(
                     output = tools.dispatch(name, args, ctx)
             except Exception as exc:  # a tool bug is evidence, not a crash
                 output = f"error: {type(exc).__name__}: {exc}"
-            recent.append(
-                {"key": _call_key(name, arguments), "result": _result_hash(str(output))}
-            )
+            result_hash = _result_hash(str(output))
+            recent.append({"key": _call_key(name, arguments), "result": result_hash})
+            if name != "answer":
+                progress.update(_record_result(progress, result_hash))
             results.append(_tool_message(call, str(output)))
         update: dict = {
             "messages": state["messages"] + results,
             "recent_calls": recent[-policy.REPEAT_WINDOW :],
         }
+        update.update(progress)
         if answer is not None:
             update["answer"] = answer
         return update
@@ -488,6 +536,11 @@ def run(
             "empty_retries": 0,
             "recent_calls": [],
             "repeat_nudged": None,
+            "last_result": None,
+            "identical_streak": 0,
+            "no_new_result_streak": 0,
+            "seen_results": [],
+            "forced_final": False,
             "anchor": None,
             "compactions": [],
             "summary_usage": {},

@@ -626,6 +626,240 @@ def test_final_answer_nudge_still_requires_the_answer_tool(monkeypatch):
     assert "answer" not in state
 
 
+def test_no_progress_thresholds_are_five_and_ten():
+    assert policy.IDENTICAL_RESULT_LIMIT == 5
+    assert policy.NO_NEW_RESULT_LIMIT == 10
+
+
+def test_five_identical_results_force_final_phase(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 20)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 2)
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(5)]
+    replies.append(call("answer", {"value": "1"}, "c6"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["forced_final"] is True
+    assert state["identical_streak"] == 5
+    assert state["no_new_result_streak"] == 4
+    assert len(state["seen_results"]) == 1
+    assert client.forces[5] == "required"
+    assert client.calls[5][-1] == {"role": "user", "content": final_nudge(15)}
+    assert state["final_nudged"] is True
+    assert state["answer"] == "1"
+    assert client.specs == [tools.SPECS] * 6
+
+
+def test_four_identical_results_do_not_force_final_phase(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 20)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 0)
+    outputs = iter(["same"] * 4 + ["new"])
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: next(outputs))
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(5)]
+    replies.append(call("answer", {"value": "1"}, "c6"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["forced_final"] is False
+    assert all(force is None for force in client.forces)
+    prefix = policy.FINAL_NUDGE.split("{", 1)[0]
+    assert not any(
+        prefix in str(m.get("content") or "")
+        for request in client.calls
+        for m in request
+    )
+    assert state["identical_streak"] == 1
+    assert state["no_new_result_streak"] == 0
+    assert len(state["seen_results"]) == 2
+    assert state["answer"] == "1"
+
+
+def test_ten_already_seen_results_force_final_phase(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 20)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 2)
+    outputs = iter([value for _ in range(6) for value in ("A", "B")])
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: next(outputs))
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(12)]
+    replies.append(call("answer", {"value": "1"}, "c13"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["forced_final"] is True
+    assert state["identical_streak"] < 5
+    assert state["no_new_result_streak"] == 10
+    assert client.forces[12] == "required"
+    assert (
+        sum(
+            m.get("content") == final_nudge(8)
+            for request in client.calls
+            for m in request
+        )
+        == 1
+    )
+    assert state["answer"] == "1"
+
+
+def test_new_result_resets_no_new_result_streak(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 30)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 0)
+    outputs = iter(list("ABABABABABA") + ["C"])
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: next(outputs))
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(12)]
+    replies.append(call("answer", {"value": "1"}, "c13"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["no_new_result_streak"] == 0
+    assert state["identical_streak"] == 1
+    assert state["forced_final"] is False
+    assert all(force is None for force in client.forces)
+    prefix = policy.FINAL_NUDGE.split("{", 1)[0]
+    assert not any(
+        prefix in str(m.get("content") or "")
+        for request in client.calls
+        for m in request
+    )
+    assert state["answer"] == "1"
+
+
+def test_identical_result_streak_counts_reworded_calls(monkeypatch):
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "A")
+    replies = [call("search_docs", {"query": f"q{i}"}, f"c{i}") for i in range(5)]
+    replies.append(call("answer", {"value": "1"}, "c6"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["forced_final"] is True
+    assert state["identical_streak"] == 5
+    assert state["answer"] == "1"
+
+
+def test_search_read_search_and_progress_stay_allowed(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 20)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 0)
+    outputs = iter(["A", "B", "A", "C"])
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: next(outputs))
+    client = scripted(
+        call("search_docs", {"query": "q"}, "c1"),
+        call("read_file", {"path": "a.md"}, "c2"),
+        call("search_docs", {"query": "q"}, "c3"),
+        call("search_docs", {"query": "other"}, "c4"),
+        call("answer", {"value": "1"}, "c5"),
+    )
+    state = graph.run("q", client, CTX)
+
+    assert state["forced_final"] is False
+    assert all(force is None for force in client.forces)
+    assert not any(
+        m.get("content") == policy.REPEAT_NUDGE
+        for request in client.calls
+        for m in request
+    )
+    prefix = policy.FINAL_NUDGE.split("{", 1)[0]
+    assert not any(
+        prefix in str(m.get("content") or "")
+        for request in client.calls
+        for m in request
+    )
+    assert state["answer"] == "1"
+
+
+def test_forced_final_uses_last_call_for_answer_and_skips_repeat_nudge(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 8)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 2)
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
+    # Distinct keys avoid the repeat nudge before the forced final phase.
+    patterns = ["x0", "x1", "x2", "x3", "x4", "x0", "x1"]
+    replies = [call("grep", {"pattern": p}, f"c{i}") for i, p in enumerate(patterns)]
+    replies.append(call("answer", {"value": "1"}, "c8"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert client.forces[:5] == [None] * 5
+    assert client.forces[5:] == ["required", "required", "answer"]
+    assert sum(m.get("content") == final_nudge(3) for m in state["messages"]) == 1
+    assert client.calls[-1][-1] == {
+        "role": "user",
+        "content": policy.FINAL_ANSWER_NUDGE,
+    }
+    # Call 6 repeats call 1's key during the forced final phase: the final
+    # phase takes precedence, so no repeat nudge is emitted at all.
+    assert state["recent_calls"][5]["key"] == state["recent_calls"][0]["key"]
+    repeat_turns = [
+        index
+        for index, request in enumerate(client.calls)
+        if any(m.get("content") == policy.REPEAT_NUDGE for m in request)
+    ]
+    assert repeat_turns == []
+    assert client.specs == [tools.SPECS] * 8
+    assert state["answer"] == "1"
+
+
+def test_forced_final_still_bounded_by_max_turns(monkeypatch):
+    monkeypatch.setattr(policy, "MAX_TURNS", 7)
+    monkeypatch.setattr(policy, "FINAL_TURNS", 0)
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(10)]
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert len(client.calls) == 7
+    assert client.forces[-1] == "answer"
+    assert state["turns"] == 7
+    assert state["answered"] is False
+
+
+def test_forced_final_tracks_multiple_tool_calls_in_one_turn(monkeypatch):
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
+
+    def multi(*ids):
+        return {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": "grep",
+                        "arguments": json.dumps({"pattern": call_id}),
+                    },
+                }
+                for call_id in ids
+            ],
+        }
+
+    client = scripted(
+        multi("c1", "c2", "c3"),
+        multi("c4", "c5"),
+        call("answer", {"value": "1"}, "c6"),
+    )
+    state = graph.run("q", client, CTX)
+
+    assert state["identical_streak"] == 5
+    assert state["forced_final"] is True
+    assert len(state["recent_calls"]) == 6
+    assert sum('"grep"' in record["key"] for record in state["recent_calls"]) == 5
+    assert client.forces[2] == "required"
+    assert state["answer"] == "1"
+
+
+def test_answer_call_is_not_counted_in_progress_streaks(monkeypatch):
+    monkeypatch.setattr(tools, "dispatch", lambda name, args, ctx: "same")
+    replies = [call("grep", {"pattern": "x"}, f"c{i}") for i in range(4)]
+    replies.append(call("answer", {"value": "1"}, "c5"))
+    client = scripted(*replies)
+    state = graph.run("q", client, CTX)
+
+    assert state["identical_streak"] == 4
+    assert state["no_new_result_streak"] == 3
+    assert len(state["seen_results"]) == 1
+    assert state["forced_final"] is False
+    assert graph._result_hash("episode finished") not in state["seen_results"]
+    assert state["answer"] == "1"
+
+
 def test_cut_point_keeps_tool_results_with_their_call():
     messages = [
         {"role": "system", "content": "S"},
