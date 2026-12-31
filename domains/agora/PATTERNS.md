@@ -86,7 +86,9 @@ combine them. Keep the one frozen `index/search.py` path.
 local H₀ is recorded at commit `42cfea4`; its slowest episode took 1837 s. The
 pattern is unchanged: the issue 12 smoke task was `UNKNOWN` at 400 turns, and
 baseline job `base` timed out on 41/48 trials. The cap bounds the cost; it does
-not fix the loop.
+not fix the loop. As of issue #55, 5 consecutive identical result hashes or 10
+consecutive already-seen result hashes force the final phase; a loop that keeps
+producing new results is bounded only by `MAX_TURNS`.
 
 **Mechanism.** The agent repeats or rewords searches and treats snippets as the
 document. It never calls `read_file`, so the line range and the table that
@@ -216,6 +218,13 @@ line to request, or split a long range into bounded slices. Keep table rows
 whole where possible.
 
 ## P7. Evidence was read but no answer was submitted
+
+**Status:** as of issue #55 a no-progress streak forces the existing final
+phase: 5 consecutive identical result hashes or 10 consecutive already-seen
+result hashes set `forced_final`, which ORs into `graph._final_phase`. The
+remaining calls use `tool_choice="required"` with one `FINAL_NUDGE`, then
+`tool_choice="answer"` with `FINAL_ANSWER_NUDGE` on the last allowed call.
+`EMPTY_TURN_RETRIES` and `MAX_TURNS` are unchanged.
 
 **Mechanism.** The agent can reach the right section and still end without an
 `answer` call. This is the terminal half of P1: the loop has no bounded

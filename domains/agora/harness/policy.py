@@ -63,6 +63,10 @@ REPEAT_NUDGE = (
     "what you already have, change the query or path, compute with "
     "python, or call answer if the value is ready."
 )
+IDENTICAL_RESULT_LIMIT = 5  # consecutive calls with the same result hash;
+# at this run length the episode enters the forced final phase (#55).
+NO_NEW_RESULT_LIMIT = 10  # consecutive calls whose result hash was already
+# seen in the episode; a new result hash resets the streak (#55).
 
 SNIPPET_CHARS = 1200  # ~300 tokens per search hit
 READ_CHARS = 12000  # one read_file slice (two 6k slices)
